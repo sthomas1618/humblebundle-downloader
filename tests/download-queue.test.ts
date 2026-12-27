@@ -1110,8 +1110,7 @@ describe('downloadQueue', () => {
       expect(summary.locallySatisfied).toBe(1)
 
       const cache = JSON.parse(await readFile(cachePath, 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
       expect(cache?.['order-1:story.pdf']).toEqual({
         urlLastModified: expect.any(String),
       })

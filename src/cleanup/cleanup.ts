@@ -8,13 +8,7 @@ import { buildFilenameAliases, normalizeFilenameStem } from '../utils/filename'
 import { buildProductFolder, cleanName, hasSimilarTitle } from '../utils/fs'
 
 export type CleanupActionStatus =
-  | 'would-remove'
-  | 'removed'
-  | 'would-move'
-  | 'moved'
-  | 'review'
-  | 'skipped'
-  | 'conflict'
+  'would-remove' | 'removed' | 'would-move' | 'moved' | 'review' | 'skipped' | 'conflict'
 
 export type CleanupAction = {
   kind: 'empty-directory' | 'duplicate-directory' | 'legacy-file' | 'legacy-directory'

@@ -103,8 +103,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:bundle-level.cbz']).toEqual({
         urlLastModified: expect.any(String),
@@ -136,8 +135,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:apostrophe-folder.cbz']).toEqual({
         urlLastModified: expect.any(String),
@@ -166,8 +164,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:spellbound1.epub']).toEqual({
         urlLastModified: expect.any(String),
@@ -199,8 +196,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:spellbound1.epub']).toBeUndefined()
     } finally {
@@ -228,8 +224,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:first.cbz']).toEqual({
         urlLastModified: expect.any(String),
@@ -294,8 +289,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:saga_vol1.cbz']).toEqual({
         urlLastModified: expect.any(String),
@@ -358,8 +352,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:startrek_vol1.cbz']).toEqual({
         urlLastModified: expect.any(String),
@@ -392,8 +385,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:coincidence.cbz']).toBeUndefined()
     } finally {
@@ -418,8 +410,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:root-only.cbz']).toEqual({
         urlLastModified: expect.any(String),
@@ -451,8 +442,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(libraryPath, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:story.cbz']).toEqual({
         urlLastModified: expect.any(String),
@@ -499,8 +489,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(cachePath, 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:novel.epub']).toEqual({
         urlLastModified: expect.any(String),
@@ -554,8 +543,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(cachePath, 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(summary).toMatchObject({
         selectedCandidates: 2,
@@ -624,8 +612,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(cachePath, 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:artofgoosebumps.pdf']).toBeUndefined()
       expect(cache?.['order-1:artofgoosebumps.epub']).toBeUndefined()
@@ -667,8 +654,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(cachePath, 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:novel.epub']).toBeUndefined()
     } finally {
@@ -695,8 +681,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:deadlyclass_vol4.cbz']).toEqual({
         urlLastModified: expect.any(String),
@@ -725,8 +710,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:lockeandkey_vol1_welcometolovecraft.epub']).toEqual({
         urlLastModified: expect.any(String),
@@ -755,8 +739,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:saga_bookone.cbz']).toEqual({
         urlLastModified: expect.any(String),
@@ -790,8 +773,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:story.cbz']).toEqual({
         urlLastModified: expect.any(String),
@@ -905,8 +887,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:story.cbz']).toBeUndefined()
       expect(cache?.['order-1:story.pdf']).toBeUndefined()
@@ -935,8 +916,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:manual.zip']).toBeUndefined()
     } finally {
@@ -965,8 +945,7 @@ describe('auditLibrary layout detection', () => {
       })
 
       const cache = JSON.parse(await readFile(path.join(temporaryRoot, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
 
       expect(cache?.['order-1:geekgirlsguidetogeekwomen.pdf']).toEqual({
         urlLastModified: expect.any(String),
