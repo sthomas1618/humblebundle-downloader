@@ -1,8 +1,16 @@
 import { access, mkdir, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
 import path from 'node:path'
-import { moveExclusive, replaceVerified, sameFileContent } from '../utils/safe-files'
+import {
+  guardFile,
+  moveExclusive,
+  replaceVerified,
+  sameFileContent,
+  fileDigest,
+  FileChangedError,
+  withReadRetries,
+  withoutReadRetries,
+  type ReadSummary,
+} from '../utils/safe-files'
 
 import type { AppConfig, ConflictResolutionMode, ScanLibraryConfig } from '../config'
 import { FLAT_CONFLICT_RESOLUTION_DEFAULT, markConfigLibrariesFlat } from '../config'
@@ -69,6 +77,7 @@ export type OrganizeActionStatus =
   | 'quarantined-conflict'
   | 'missing'
   | 'untracked'
+  | 'unverifiable'
   | 'ambiguous'
   | 'conflict'
 
@@ -107,6 +116,8 @@ export type OrganizeAction = {
 }
 
 export type OrganizeSummary = {
+  reads: ReadSummary
+  unverifiable: number
   dryRun: boolean
   ordersProcessed: number
   productsProcessed: number
@@ -416,15 +427,9 @@ async function fileSize(filePath: string): Promise<number | undefined> {
 
 async function fileMd5(filePath: string): Promise<string | undefined> {
   try {
-    const hash = createHash('md5')
-    await new Promise<void>((resolve, reject) => {
-      const stream = createReadStream(filePath)
-      stream.on('data', (chunk) => hash.update(chunk))
-      stream.on('error', reject)
-      stream.on('end', resolve)
-    })
-    return hash.digest('hex')
-  } catch {
+    return await fileDigest(filePath, 'md5')
+  } catch (error) {
+    if (error instanceof FileChangedError) throw error
     return undefined
   }
 }
@@ -483,10 +488,8 @@ async function resolveConflictByMd5s(
   if (!action.sourcePath || md5s.size === 0) {
     return false
   }
-  const [sourceMd5, destinationMd5] = await Promise.all([
-    fileMd5(action.sourcePath),
-    fileMd5(action.destinationPath),
-  ])
+  const sourceMd5 = await fileMd5(action.sourcePath)
+  const destinationMd5 = await fileMd5(action.destinationPath)
   action.conflict ??= { mode }
   action.conflict.sourceMd5 = sourceMd5
   action.conflict.destinationMd5 = destinationMd5
@@ -497,6 +500,31 @@ async function resolveConflictByMd5s(
   }
   action.conflict.action = sourceMatches ? 'replace-destination' : 'remove-source'
   return true
+}
+
+function markUnverifiable(action: OrganizeAction, error: unknown) {
+  if (!(error instanceof FileChangedError)) throw error
+  action.status = 'unverifiable'
+  action.reason = error.message
+  delete action.conflict
+}
+
+async function planDuplicateOrConflict(
+  action: OrganizeAction,
+  mode: ConflictResolutionMode,
+  conflictDirectory: string | undefined,
+  orders: MetadataOrder[],
+  reason = 'Flat destination exists but differs in file size.'
+): Promise<boolean> {
+  try {
+    if (action.sourcePath && (await sameFileContent(action.sourcePath, action.destinationPath)))
+      return true
+    action.reason = reason
+    await applyConflictResolution({ action, mode, conflictDir: conflictDirectory, orders })
+  } catch (error) {
+    markUnverifiable(action, error)
+  }
+  return false
 }
 
 async function applyConflictResolution({
@@ -641,7 +669,21 @@ async function markPlannedCollisionLoser({
   loser.status = 'would-resolve-conflict'
 }
 
-async function resolvePlannedDestinationCollision({
+async function resolvePlannedDestinationCollision(options: Parameters<typeof planCollision>[0]) {
+  if (options.existingAction.status === 'unverifiable') {
+    options.action.status = 'unverifiable'
+    options.action.reason = options.existingAction.reason
+    return
+  }
+  try {
+    await planCollision(options)
+  } catch (error) {
+    markUnverifiable(options.action, error)
+    markUnverifiable(options.existingAction, error)
+  }
+}
+
+async function planCollision({
   action,
   existingAction,
   plannedDestinations,
@@ -688,10 +730,10 @@ async function resolvePlannedDestinationCollision({
     return
   }
 
-  const [sourceMd5, existingMd5] = await Promise.all([
-    action.sourcePath ? fileMd5(action.sourcePath) : undefined,
-    existingAction.sourcePath ? fileMd5(existingAction.sourcePath) : undefined,
-  ])
+  const sourceMd5 = action.sourcePath ? await fileMd5(action.sourcePath) : undefined
+  const existingMd5 = existingAction.sourcePath
+    ? await fileMd5(existingAction.sourcePath)
+    : undefined
   action.conflict.sourceMd5 = sourceMd5
   action.conflict.destinationMd5 = existingMd5
 
@@ -854,6 +896,7 @@ async function pruneEmptyParents(startPath: string, stopPath: string): Promise<v
 function summarizeActions(
   actions: OrganizeAction[],
   options: {
+    reads: ReadSummary
     dryRun: boolean
     ordersProcessed: number
     productsProcessed: number
@@ -863,6 +906,7 @@ function summarizeActions(
 ): OrganizeSummary {
   return {
     ...options,
+    unverifiable: actions.filter((action) => action.status === 'unverifiable').length,
     alreadyCorrect: actions.filter((action) => action.status === 'already-correct').length,
     wouldMove: actions.filter((action) => action.status === 'would-move').length,
     moved: actions.filter((action) => action.status === 'moved').length,
@@ -1279,9 +1323,7 @@ async function planOrganizeAction({
   const duplicateSource = legacyDuplicateSource ?? publisherAliasDuplicateSource
   if (duplicateSource) {
     action.sourcePath = duplicateSource
-    if (!(await sameFileContent(duplicateSource, destinationPath))) {
-      action.reason = 'Flat destination exists but differs in file size.'
-      await applyConflictResolution({ action, mode: resolveConflicts, conflictDir, orders })
+    if (!(await planDuplicateOrConflict(action, resolveConflicts, conflictDir, orders))) {
       return action
     }
     action.status = 'would-remove-duplicate'
@@ -1301,9 +1343,7 @@ async function planOrganizeAction({
       isFlatPublisherFamilyAliasSource(config, sourcePath, destinationPath) ||
       crossLibrarySource
     ) {
-      if (!(await sameFileContent(sourcePath, destinationPath))) {
-        action.reason = 'Flat destination exists but differs in file size.'
-        await applyConflictResolution({ action, mode: resolveConflicts, conflictDir, orders })
+      if (!(await planDuplicateOrConflict(action, resolveConflicts, conflictDir, orders))) {
         return action
       }
       action.status = 'would-remove-duplicate'
@@ -1522,11 +1562,15 @@ async function applyOrganizeActions(
       continue
     }
     try {
+      const checkSource = await guardFile(action.sourcePath)
+      const checkKeeper = await guardFile(action.destinationPath)
       if (!(await sameFileContent(action.sourcePath, action.destinationPath))) {
         action.status = 'conflict'
         action.reason = 'Duplicate no longer matches the destination.'
         continue
       }
+      await checkSource()
+      await checkKeeper()
       await rm(action.sourcePath, { force: true })
       await pruneEmptyParents(
         action.sourcePath,
@@ -1550,6 +1594,8 @@ async function applyOrganizeActions(
     onProgress?.(`Resolving conflict ${index}/${conflictResolutions.length}: ${action.filename}`)
     try {
       const { sourceSize, destinationSize, sourceMd5, destinationMd5 } = action.conflict
+      const checkSource = await guardFile(action.sourcePath)
+      const checkDestination = await guardFile(action.destinationPath)
       if (
         sourceSize === undefined ||
         destinationSize === undefined ||
@@ -1562,6 +1608,8 @@ async function applyOrganizeActions(
       ) {
         throw new Error('Conflict files changed or disappeared after planning.')
       }
+      await checkSource()
+      await checkDestination()
       if (action.conflict.action === 'quarantine-source') {
         if (!action.conflict.quarantinePath) {
           action.status = 'conflict'
@@ -2525,17 +2573,17 @@ async function planSingleLevelFlatLeftovers({
               reason: 'Untracked flat leftover file will be moved to flat Extras.',
             }
             if (await pathExists(destinationPath)) {
-              if (await sameFileContent(sourcePath, destinationPath)) {
-                action.status = 'would-remove-duplicate'
-                action.reason = 'Flat Extras already satisfies this untracked leftover.'
-              } else {
-                action.reason = 'Flat Extras destination exists but differs in file size.'
-                await applyConflictResolution({
+              if (
+                await planDuplicateOrConflict(
                   action,
-                  mode: resolveConflicts,
+                  resolveConflicts,
                   conflictDir,
                   orders,
-                })
+                  'Flat Extras destination exists but differs in file size.'
+                )
+              ) {
+                action.status = 'would-remove-duplicate'
+                action.reason = 'Flat Extras already satisfies this untracked leftover.'
               }
             } else if (plannedDestinations.has(normalizedDestination)) {
               const existingAction = plannedDestinationRegistry.get(normalizedDestination)
@@ -2668,7 +2716,7 @@ async function planSingleLevelFlatLeftovers({
         }
 
         if (await pathExists(destinationPath)) {
-          if (await sameFileContent(sourcePath, destinationPath)) {
+          if (await planDuplicateOrConflict(action, resolveConflicts, conflictDir, orders)) {
             action.status = 'would-remove-duplicate'
             action.reason =
               routedLibrary.path === library.path
@@ -2679,9 +2727,6 @@ async function planSingleLevelFlatLeftovers({
               destinationLibrary: routedLibrary,
               decisions: canonicalDuplicateDecisions,
             })
-          } else {
-            action.reason = 'Flat destination exists but differs in file size.'
-            await applyConflictResolution({ action, mode: resolveConflicts, conflictDir, orders })
           }
         } else if (plannedDestinations.has(normalizedDestination)) {
           const existingAction = plannedDestinationRegistry.get(normalizedDestination)
@@ -2858,7 +2903,7 @@ async function planManagedHumbleFlatLeftovers({
       }
 
       if (await pathExists(destinationPath)) {
-        if (await sameFileContent(sourcePath, destinationPath)) {
+        if (await planDuplicateOrConflict(action, resolveConflicts, conflictDir, orders)) {
           action.status = 'would-remove-duplicate'
           action.reason = 'Managed flat stale duplicate already satisfied by canonical destination.'
           applyCanonicalDuplicateDecision({
@@ -2866,9 +2911,6 @@ async function planManagedHumbleFlatLeftovers({
             destinationLibrary: routedLibrary,
             decisions: canonicalDuplicateDecisions,
           })
-        } else {
-          action.reason = 'Flat destination exists but differs in file size.'
-          await applyConflictResolution({ action, mode: resolveConflicts, conflictDir, orders })
         }
       } else if (plannedDestinations.has(normalizedDestination)) {
         const existingAction = plannedDestinationRegistry.get(normalizedDestination)
@@ -3055,7 +3097,7 @@ async function planFlatLeftovers({
               : 'Unmatched local file will be moved to flat Extras.',
           }
           if (await pathExists(destinationPath)) {
-            if (await sameFileContent(sourcePath, destinationPath)) {
+            if (await planDuplicateOrConflict(action, resolveConflicts, conflictDir, orders)) {
               action.status = 'would-remove-duplicate'
               action.reason =
                 routedLibrary.path === library.path
@@ -3066,9 +3108,6 @@ async function planFlatLeftovers({
                 destinationLibrary: routedLibrary,
                 decisions: canonicalDuplicateDecisions,
               })
-            } else {
-              action.reason = 'Flat destination exists but differs in file size.'
-              await applyConflictResolution({ action, mode: resolveConflicts, conflictDir, orders })
             }
           } else if (plannedDestinations.has(normalizedDestination)) {
             const existingAction = plannedDestinationRegistry.get(normalizedDestination)
@@ -3253,12 +3292,17 @@ async function planFlatPublisherAliasFolders({
             reason: `Publisher alias folder will be merged into ${canonicalFolder}.`,
           }
           if (await pathExists(destinationPath)) {
-            if (await sameFileContent(sourcePath, destinationPath)) {
+            if (
+              await planDuplicateOrConflict(
+                action,
+                resolveConflicts,
+                conflictDir,
+                orders,
+                'Canonical publisher folder already has a different file.'
+              )
+            ) {
               action.status = 'would-remove-duplicate'
               action.reason = 'Canonical publisher folder already has this same-size file.'
-            } else {
-              action.reason = 'Canonical publisher folder already has a different file.'
-              await applyConflictResolution({ action, mode: resolveConflicts, conflictDir, orders })
             }
           } else if (plannedDestinations.has(normalizedDestination)) {
             const existingAction = plannedDestinationRegistry.get(normalizedDestination)
@@ -3616,18 +3660,25 @@ async function recordFlatOrganizeCache({
   await saveCache(config.libraryPath, cache, config.cachePath)
 }
 
-export async function organizeLibrary({
-  config,
-  apply = false,
-  canonical = false,
-  flat = false,
-  resolveConflicts,
-  conflictDir,
-  reportPath,
-  useEnrichedMetadata = true,
-  enrichedMetadataPath,
-  onProgress,
-}: OrganizeOptions): Promise<OrganizeReport> {
+export function organizeLibrary(options: OrganizeOptions): Promise<OrganizeReport> {
+  return withReadRetries((reads) => runOrganize(options, reads))
+}
+
+async function runOrganize(
+  {
+    config,
+    apply = false,
+    canonical = false,
+    flat = false,
+    resolveConflicts,
+    conflictDir,
+    reportPath,
+    useEnrichedMetadata = true,
+    enrichedMetadataPath,
+    onProgress,
+  }: OrganizeOptions,
+  reads: ReadSummary
+): Promise<OrganizeReport> {
   const forceFlat = flat === true
   const planningConfig = configWithFlatOverride(config, forceFlat)
   const hasConfiguredFlatLayout = hasFlatLibraries(config)
@@ -3899,8 +3950,27 @@ export async function organizeLibrary({
     })
   }
 
+  // A file can participate in several plans, including as a duplicate keeper.
+  const blocked = new Set(
+    actions
+      .filter((a) => a.status === 'unverifiable')
+      .flatMap((a) => [a.sourcePath, a.destinationPath])
+      .filter((s): s is string => s !== undefined)
+      .map((s) => path.resolve(s).toLowerCase())
+  )
+  for (const action of actions) {
+    if (
+      action.status.startsWith('would-') &&
+      [action.sourcePath, action.destinationPath].some(
+        (s) => s && blocked.has(path.resolve(s).toLowerCase())
+      )
+    ) {
+      action.status = 'unverifiable'
+      action.reason = 'Another comparison involving this path was unstable.'
+    }
+  }
   if (apply) {
-    await applyOrganizeActions(actions, onProgress)
+    await withoutReadRetries(() => applyOrganizeActions(actions, onProgress))
     if (hasFlatLayout && !selectedKeys) {
       onProgress?.('Cleaning empty flat folders...')
       const postApplyEmptyStart = actions.length
@@ -3928,6 +3998,7 @@ export async function organizeLibrary({
   }
 
   const summary = summarizeActions(actions, {
+    reads,
     dryRun: !apply,
     ordersProcessed: orders.length,
     productsProcessed,

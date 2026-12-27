@@ -117,6 +117,7 @@ export function registerOrganizeCommand(program: Command): void {
           `Untracked: ${report.untracked}.`,
           `Ambiguous: ${report.ambiguous}.`,
           `Conflicts: ${report.conflicts}.`,
+          `Recovered reads: ${report.reads.recoveredReads}. Unstable reads: ${report.reads.unstableReads}. Unverifiable actions: ${report.unverifiable}.`,
         ]
         if (report.reportPath) {
           summaryParts.push(`Report: ${report.reportPath}.`)

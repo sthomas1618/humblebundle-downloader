@@ -1,23 +1,50 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { constants, createReadStream } from 'node:fs'
+import fs, { constants } from 'node:fs'
 import { copyFile, link, lstat, mkdir, rename, rm, unlink } from 'node:fs/promises'
 import path from 'node:path'
+
+export class FileChangedError extends Error {
+  constructor(
+    readonly file: string,
+    readonly fields: string[]
+  ) {
+    super(`File changed during operation: ${file} (${fields.join(', ')})`)
+  }
+}
+
+export type ReadSummary = {
+  recoveredReads: number
+  unstableReads: number
+  changes: { file: string; fields: string[]; attempt: number }[]
+}
+
+// Scope retries to planning or previews. Writes and their verification run outside this context.
+const scans = new AsyncLocalStorage<ReadSummary>()
+
+export function withReadRetries<T>(scan: (summary: ReadSummary) => Promise<T>): Promise<T> {
+  const summary: ReadSummary = { recoveredReads: 0, unstableReads: 0, changes: [] }
+  return scans.run(summary, scan, summary)
+}
+
+export function withoutReadRetries<T>(operation: () => Promise<T>): Promise<T> {
+  return scans.exit(operation)
+}
 
 export async function guardFile(file: string): Promise<() => Promise<void>> {
   const before = await lstat(file)
   if (!before.isFile()) throw new Error(`Expected a regular file: ${file}`)
   return async function checkUnchanged() {
-    const after = await lstat(file)
-    if (
-      !after.isFile() ||
-      before.dev !== after.dev ||
-      before.ino !== after.ino ||
-      before.size !== after.size ||
-      before.mtimeMs !== after.mtimeMs ||
-      before.ctimeMs !== after.ctimeMs
-    ) {
-      throw new Error(`File changed during operation: ${file}`)
-    }
+    const after = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') throw new FileChangedError(file, ['missing'])
+      throw error
+    })
+    const fields: string[] = (['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs'] as const).filter(
+      (key) => before[key] !== after[key]
+    )
+    if (!after.isFile()) fields.push('type')
+    if (fields.length > 0) throw new FileChangedError(file, fields)
   }
 }
 
@@ -25,9 +52,40 @@ export async function fileDigest(
   file: string,
   algorithm: 'sha256' | 'md5' = 'sha256'
 ): Promise<string> {
+  const scan = scans.getStore()
+  if (!scan) return digestOnce(file, algorithm)
+  const waits = [250, 1000]
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const digest = await digestOnce(file, algorithm)
+      if (attempt > 1) scan.recoveredReads++
+      return digest
+    } catch (error) {
+      const change =
+        attempt > 1 && (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+          ? new FileChangedError(file, ['missing'])
+          : error
+      if (!(change instanceof FileChangedError)) throw error
+      scan.changes.push({ file, fields: change.fields, attempt })
+      if (attempt > waits.length) {
+        scan.unstableReads++
+        throw change
+      }
+      await delay(waits[attempt - 1])
+    }
+  }
+}
+
+async function digestOnce(file: string, algorithm: string): Promise<string> {
   const check = await guardFile(file)
   const hash = createHash(algorithm)
-  for await (const chunk of createReadStream(file)) hash.update(chunk)
+  try {
+    for await (const chunk of fs.createReadStream(file)) hash.update(chunk)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT')
+      throw new FileChangedError(file, ['missing'])
+    throw error
+  }
   await check()
   return hash.digest('hex')
 }
@@ -35,7 +93,8 @@ export async function fileDigest(
 export async function sameFileContent(left: string, right: string): Promise<boolean> {
   const [a, b] = await Promise.all([lstat(left), lstat(right)])
   if (!a.isFile() || !b.isFile() || a.size !== b.size) return false
-  const [first, second] = await Promise.all([fileDigest(left), fileDigest(right)])
+  const first = await fileDigest(left)
+  const second = await fileDigest(right)
   return first === second
 }
 
@@ -60,7 +119,9 @@ export async function moveExclusive(source: string, destination: string): Promis
       )
     )
       throw error
+    const checkSource = await guardFile(source)
     await copyVerified(source, destination)
+    await checkSource()
   }
   await unlink(source)
 }
