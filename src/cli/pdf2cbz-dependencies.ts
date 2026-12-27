@@ -47,11 +47,6 @@ export async function assertPdf2CbzDependencies(
     return
   }
 
-  const hasPdfImages = await commandExists('pdfimages')
-  if (!hasPdfImages) {
-    program.error(buildDependencyMessage('pdfimages'), { exitCode: 1 })
-  }
-
   const hasPdfInfo = await commandExists('pdfinfo')
   if (!hasPdfInfo) {
     program.error(buildDependencyMessage('pdfinfo'), { exitCode: 1 })

@@ -13,6 +13,7 @@ import {
   pdf2cbzCommandTestUtils,
   registerPdf2CbzCommand,
 } from '../src/cli/commands/pdf2cbz'
+import { fileDigest } from '../src/utils/safe-files'
 import { resolveConfig } from '../src/config'
 import { pdf2cbzTestUtils } from '../src/tools/pdf2cbz'
 import { createCbz, runPdfRender } from '../src/tools/pdf2cbz-helpers'
@@ -748,6 +749,20 @@ describe('pdf2cbz naming and preservation helpers', () => {
           2
         )}\n`
       )
+      const preview = new Command().exitOverride()
+      registerPdf2CbzCommand(preview)
+      await preview.parseAsync(
+        ['pdf2cbz', '--config', configPath, '--library', 'local_comics', '--archive-mode', 'only'],
+        { from: 'user' }
+      )
+      expect(await pathExists(pdfPath)).toBe(true)
+      expect(await pathExists(archivePath)).toBe(false)
+      const cache = JSON.parse(await readFile(cachePath, 'utf8'))
+      const pair = cache.transforms.pdf.cbz.entries[path.relative(libraryPath, pdfPath)]
+      pair.pdfSha256 = await fileDigest(pdfPath)
+      pair.cbzSha256 = await fileDigest(cbzPath)
+      pair.conversionMode = 'rendered'
+      await writeFile(cachePath, JSON.stringify(cache))
       const program = new Command()
       program.exitOverride()
       registerPdf2CbzCommand(program)

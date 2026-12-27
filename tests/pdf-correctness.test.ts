@@ -1,0 +1,301 @@
+import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { Command } from 'commander'
+
+import {
+  registerPdf2CbzCommand,
+  pdf2cbzCommandTestUtils as utils,
+} from '../src/cli/commands/pdf2cbz'
+import { getPdfCbzEntries, loadCache, saveCache } from '../src/download/cache'
+import { createCbz, inspectCbzImageSet } from '../src/tools/pdf2cbz-helpers'
+import { fileDigest } from '../src/utils/safe-files'
+
+function stream(data: string, attributes = '') {
+  return `<< ${attributes} /Length ${data.length} >>\nstream\n${data}\nendstream`
+}
+
+// One tiny logo over vector art and text, or two logos on page one and none on page two.
+function comic(twoPages = false) {
+  const logo = 'q 1 0 0 1 5 5 cm /Logo Do Q'
+  const art = '0 0 1 rg 0 0 72 72 re f BT /F 10 Tf 5 25 Td 1 g (Hello) Tj ET'
+  const page =
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Logo 5 0 R >> /Font << /F 6 0 R >> >>'
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    twoPages
+      ? '<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>'
+      : '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    page + ' /Contents 4 0 R >>',
+    stream([art, logo, twoPages ? logo : ''].join('\n')),
+    stream(
+      'x',
+      '/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8'
+    ),
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]
+  if (twoPages) objects.push(page + ' /Contents 8 0 R >>', stream(art))
+  let pdf = '%PDF-1.4\n'
+  let xref = '0000000000 65535 f \n'
+  for (const [index, object] of objects.entries()) {
+    xref += String(pdf.length).padStart(10, '0') + ' 00000 n \n'
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`
+  }
+  return (
+    pdf +
+    `xref\n0 ${objects.length + 1}\n${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`
+  )
+}
+
+async function run(...commandArguments: string[]) {
+  const program = new Command().exitOverride()
+  registerPdf2CbzCommand(program)
+  await program.parseAsync(['pdf2cbz', ...commandArguments], { from: 'user' })
+}
+
+describe('PDF conversion safety', () => {
+  let root: string, pdf: string, cbz: string
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'hbd-pdf-safety-'))
+    pdf = path.join(root, 'issue.pdf')
+    cbz = path.join(root, 'issue.cbz')
+    await writeFile(pdf, comic())
+  })
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it('rejects missing hashes and same-length substitutions of either file', async () => {
+    await writeFile(cbz, 'comic')
+    const hashes = { pdfSha256: await fileDigest(pdf), cbzSha256: await fileDigest(cbz) }
+    expect(await utils.verifiedPair(pdf, cbz, {})).toBe(false)
+    expect(await utils.verifiedPair(pdf, cbz, hashes)).toBe(true)
+    await writeFile(cbz, 'other')
+    expect(await utils.verifiedPair(pdf, cbz, hashes)).toBe(false)
+    await writeFile(cbz, 'comic')
+    await writeFile(pdf, comic().replace('Hello', 'World'))
+    expect(await utils.verifiedPair(pdf, cbz, hashes)).toBe(false)
+  })
+
+  it('does not publish over a target that appeared during conversion', async () => {
+    await writeFile(cbz, 'native')
+    await expect(createCbz(cbz, [pdf])).rejects.toThrow()
+    expect(await readFile(cbz, 'utf8')).toBe('native')
+  })
+
+  it('ignores a conflicting mirror even when the original disappears', async () => {
+    const archivePdfPath = path.join(root, 'mirror.pdf')
+    await writeFile(archivePdfPath, comic(true))
+    const entry = {
+      pdfOriginalPath: pdf,
+      archivePdfPath,
+      cbzPath: cbz,
+      pdfMtimeMs: 1,
+      pdfSize: 1,
+      lastGeneratedMs: 1,
+      archiveStatus: 'conflict' as const,
+    }
+    expect(utils.resolveRepairSourcePdf(entry)).toBe(pdf)
+    await rm(pdf)
+    expect(utils.resolveRepairSourcePdf(entry)).toBeUndefined()
+    for (const archiveStatus of ['duplicate-removed', 'moved'] as const)
+      expect(utils.resolveRepairSourcePdf({ ...entry, archiveStatus })).toBe(archivePdfPath)
+  })
+
+  it('rejects contradictory metadata, ambiguous purchases and filename-only claims', async () => {
+    const download = {
+      filename: 'issue.pdf',
+      cacheKey: 'key',
+      platform: 'ebook',
+      extension: 'pdf',
+      fileSize: 1,
+      md5: '',
+    }
+    const order = {
+      orderId: 'a',
+      updatedAt: 'now',
+      bundleTitle: 'bundle',
+      products: [{ productTitle: 'book', downloads: [download] }],
+    }
+    const humbleMetadata = { version: 1 as const, updatedAt: 'now', orders: { a: order } }
+    function identify() {
+      return utils.identifyPdf(pdf, { humbleMetadata })
+    }
+    expect(await identify()).toEqual({ uncertain: true, fields: undefined })
+    download.fileSize = 0
+    expect(await identify()).toEqual({ uncertain: true, fields: undefined })
+    download.fileSize = comic().length
+    download.md5 = '0'.repeat(32)
+    expect(await identify()).toEqual({ uncertain: true, fields: undefined })
+    download.md5 = await fileDigest(pdf, 'md5')
+    expect(await identify()).toMatchObject({ uncertain: false, fields: { Title: 'book' } })
+    Object.assign(humbleMetadata.orders, { b: { ...order, orderId: 'b' } })
+    expect(await identify()).toEqual({ uncertain: true, fields: undefined })
+  })
+
+  it('uses the directory root for a single file, a growing directory and globs', async () => {
+    for (const input of [pdf, root, path.join(root, '*.pdf')]) {
+      await run(input, '--archive-mode', 'only')
+      expect(await readFile(path.join(root, '.cache.json'), 'utf8')).toBe('{}')
+      if (input === root) await writeFile(path.join(root, 'other.pdf'), comic())
+    }
+  })
+
+  const poppler = it.skipIf(!Bun.which('pdfinfo') || !Bun.which('pdftoppm'))
+  poppler(
+    'renders full pages for a logo over text and uneven image distribution',
+    async () => {
+      for (const twoPages of [false, true]) {
+        await writeFile(pdf, comic(twoPages))
+        await run(pdf, '--overwrite')
+        const [[key, entry]] = getPdfCbzEntries(await loadCache(root))
+        expect(key).toBe('issue.pdf')
+        expect(entry.conversionMode).toBe('rendered')
+        expect(await utils.verifiedPair(pdf, cbz, entry)).toBe(true)
+        const inspection = await inspectCbzImageSet(cbz)
+        expect(inspection.imageCount).toBe(twoPages ? 2 : 1)
+        // JPEG SOF0 contains the height and width of the rendered one-inch page.
+        const bytes = await readFile(cbz)
+        const frame = bytes.indexOf(Buffer.from([255, 192]))
+        expect(frame).toBeGreaterThan(0)
+        expect(bytes.readUInt16BE(frame + 5)).toBe(150)
+        expect(bytes.readUInt16BE(frame + 7)).toBe(150)
+      }
+    },
+    15_000
+  )
+
+  poppler(
+    'never adopts native or corrupt CBZs in a selected output directory',
+    async () => {
+      const out = path.join(root, 'out')
+      await mkdir(out)
+      const target = path.join(out, 'issue.cbz')
+      const image = path.join(root, 'page.png')
+      await writeFile(image, 'native image')
+      await createCbz(target, [image, image])
+      for (const original of [await readFile(target), Buffer.from('broken')]) {
+        await writeFile(target, original)
+        await run(pdf, '--out', out)
+        await run(pdf, '--out', out, '--repair', '--force')
+        expect(getPdfCbzEntries(await loadCache(root))).toHaveLength(0)
+        expect(await readFile(target)).toEqual(original)
+        expect(await readFile(pdf, 'utf8')).toBe(comic())
+      }
+    },
+    15_000
+  )
+
+  poppler(
+    'keeps changed sources, unverified legacy entries and conflicting mirrors out of forced repair',
+    async () => {
+      await run(pdf)
+      const original = await readFile(cbz)
+      const cache = await loadCache(root)
+      const [[, entry]] = getPdfCbzEntries(cache)
+      entry.renderImageFormat = 'png'
+      entry.archiveStatus = 'conflict'
+      entry.archivePdfPath = path.join(root, 'mirror.pdf')
+      await writeFile(entry.archivePdfPath, comic(true))
+      await saveCache(root, cache)
+      await run(pdf, '--repair', '--force')
+      const repaired = await inspectCbzImageSet(cbz)
+      expect(repaired.imageCount).toBe(1)
+      const updated = getPdfCbzEntries(await loadCache(root))
+      expect(updated[0][1].renderImageFormat).toBe('jpg')
+      await writeFile(pdf, comic(true))
+      await run(pdf)
+      await run(pdf, '--repair', '--force')
+      expect(getPdfCbzEntries(await loadCache(root))).toEqual(updated)
+      const unchanged = await inspectCbzImageSet(cbz)
+      expect(unchanged.imageCount).toBe(1)
+      await writeFile(cbz, original)
+      await writeFile(pdf, comic())
+      delete entry.pdfSha256
+      delete entry.cbzSha256
+      await saveCache(root, cache)
+      await run(pdf, '--repair', '--force')
+      expect(getPdfCbzEntries(await loadCache(root))[0][1]).toEqual(entry)
+      expect(await readFile(cbz)).toEqual(original)
+    },
+    20_000
+  )
+
+  poppler(
+    'preserves colliding relative keys in a shared transform cache',
+    async () => {
+      const other = path.join(root, 'other')
+      await mkdir(other)
+      await writeFile(path.join(other, 'issue.pdf'), comic(true))
+      const cache = path.join(root, 'shared.json')
+      for (const input of [pdf, other, other]) await run(input, '--cache-path', cache)
+      const entries = getPdfCbzEntries(await loadCache(root, cache))
+      expect(entries).toHaveLength(2)
+      expect(entries.map(([, entry]) => entry.pageCount).sort()).toEqual([1, 2])
+    },
+    15_000
+  )
+  poppler(
+    'keeps uncertain local PDFs in place and never adopts an archive-only mirror',
+    async () => {
+      const library = path.join(root, 'Comics')
+      const archiveRoot = path.join(root, 'Archive')
+      const mirror = path.join(archiveRoot, 'Comics')
+      const config = path.join(root, '.hbd', 'config.json')
+      const metadataPath = path.join(root, 'metadata.json')
+      const cachePath = path.join(root, 'cache.json')
+      await mkdir(library)
+      await mkdir(mirror, { recursive: true })
+      await mkdir(path.dirname(config))
+      await writeFile(
+        config,
+        JSON.stringify({
+          version: 1,
+          defaultLibrary: 'comics',
+          cachePath,
+          metadataPath,
+          archiveRoot,
+          libraries: { comics: { path: 'Comics', archiveFormats: ['pdf'] } },
+        })
+      )
+      await writeFile(
+        metadataPath,
+        JSON.stringify({
+          version: 1,
+          updatedAt: 'now',
+          orders: {
+            a: {
+              orderId: 'a',
+              bundleTitle: 'bundle',
+              products: [
+                {
+                  productTitle: 'Unrelated',
+                  downloads: [{ filename: 'issue.pdf', cacheKey: 'key', fileSize: 5 }],
+                },
+              ],
+            },
+          },
+        })
+      )
+      const local = path.join(library, 'issue.pdf')
+      await writeFile(local, comic())
+      await writeFile(path.join(mirror, 'independent.pdf'), comic())
+      await writeFile(path.join(library, 'independent.cbz'), 'native')
+      await run('--config', config, '--no-archive-local-products')
+      const entries = getPdfCbzEntries(await loadCache(root, cachePath))
+      expect(entries).toHaveLength(1)
+      expect(entries[0][1]).toMatchObject({
+        source: 'local',
+        archiveStatus: 'kept',
+        productTitle: 'issue',
+      })
+      await run('--config', config, '--archive-mode', 'only')
+      expect(await readFile(local, 'utf8')).toBe(comic())
+      expect(await readFile(path.join(library, 'independent.cbz'), 'utf8')).toBe('native')
+      expect(getPdfCbzEntries(await loadCache(root, cachePath))).toHaveLength(1)
+    },
+    15_000
+  )
+})

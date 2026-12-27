@@ -8,6 +8,7 @@ import { ZipFile } from 'yazl'
 
 import { runCommand, runCommandOutput } from '../utils/command'
 import { ensureDirectory } from '../utils/fs'
+import { fileDigest, moveExclusive } from '../utils/safe-files'
 
 const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.jp2', '.tif', '.tiff'])
 const READER_SAFE_IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png'])
@@ -265,8 +266,9 @@ export function mergeComicInfoXml(
 export async function createCbz(
   cbzPath: string,
   imagePaths: string[],
-  comicInfo?: Buffer
-): Promise<void> {
+  comicInfo?: Buffer,
+  options: { overwrite?: boolean; beforePublish?: () => Promise<void> } = {}
+): Promise<string> {
   await ensureDirectory(cbzPath)
   const temporaryPath = path.join(
     path.dirname(cbzPath),
@@ -314,7 +316,11 @@ export async function createCbz(
 
       zip.end()
     })
-    await rename(temporaryPath, cbzPath)
+    const digest = await fileDigest(temporaryPath)
+    await options.beforePublish?.()
+    const publish = options.overwrite ? rename : moveExclusive
+    await publish(temporaryPath, cbzPath)
+    return digest
   } catch (error) {
     try {
       await rm(temporaryPath, { force: true })
@@ -369,7 +375,8 @@ export async function readComicInfoXml(cbzPath: string): Promise<Buffer | undefi
 
       zipfile.on('end', () => {
         handleClose()
-        resolve()
+        // eslint-disable-next-line unicorn/no-useless-undefined -- Promise<Buffer | undefined> needs an explicit value.
+        resolve(undefined)
       })
     })
   })

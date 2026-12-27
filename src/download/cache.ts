@@ -24,6 +24,8 @@ export type PdfCbzCacheEntry = {
   }
   pdfKey?: string
   pdfOriginalPath?: string
+  pdfSha256?: string
+  cbzSha256?: string
   pdfMtimeMs: number
   pdfSize: number
   cbzPath: string

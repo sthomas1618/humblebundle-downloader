@@ -477,20 +477,25 @@ archived immediately. With `--archive-mode after`, the command converts the limi
 archives that same batch before exiting. With `--archive-mode only`, the command archives up to the
 limited number of cache-fresh PDFs.
 
-If the archive target already exists with the same size, the source PDF is removed as a duplicate;
-if the size differs, the source PDF is kept and the transform entry records an archive conflict.
+A filename match alone cannot establish Humble ownership. The converter checks the size and
+MD5 when available. Ambiguous purchases, missing evidence, and conflicting metadata keep the
+PDF in place. An existing archive target must match the source byte for byte before duplicate
+removal. When the files differ, repair can use only the verified original.
 
-`pdf2cbz` validates generated pages before treating a conversion as successful. The fast path
-extracts embedded PDF images, but it is accepted only when the extracted image count matches the
-PDF page count and uses common CBZ-reader formats (`.jpg`/`.png`). If extraction produces masks,
-fragments, JP2/TIFF/WebP images, or any count mismatch, `pdf2cbz` automatically renders full PDF
-pages with Poppler before writing the CBZ. Render fallback uses JPEG quality 90 by default to avoid
-oversized archives, but keeps PNG for manga-like inputs when the library name, folder path, title, or
-series contains `manga`. Pass `--render` to force full-page rendering for all inputs.
+Poppler renders every page, including text and vector overlays. Counting embedded images cannot
+establish page coverage. Rendering may take longer and change file sizes. The default is JPEG
+at quality 90, or PNG when the library name, folder path, title, or series contains `manga`.
+The existing `--render` option remains supported.
+
+New transform entries record the PDF and CBZ SHA-256 hashes. Automatic source archiving
+and repair require both hashes to match. Existing CBZs are never adopted based on filename.
+Older entries without hashes, modified files, and unverified extractions are left alone even
+with `--repair --force`. To rebuild, verify the source PDF and back up the CBZ before
+running conversion with `--overwrite`, or choose a separate `--out` directory.
 
 Use `--validate` to audit existing transform-cache CBZs against their source PDFs without rewriting
 archives. Use `--repair` to validate existing CBZs and regenerate only the invalid ones from the
-active or archived source PDF; repair mode uses the same JPEG/PNG render fallback heuristic,
+active or archived source PDF; repair mode uses the same JPEG/PNG selection rule,
 preserves `ComicInfo.xml`, and does not move or archive source PDFs. Add `--force` with `--repair`
 to rerender valid cached entries that were previously rendered in a different image format, such as
 older PNG fallback archives that now select JPEG. Combine `--repair --dry-run` and `--limit <n>` to
