@@ -235,6 +235,14 @@ files:
 bun run hbd organize --apply --report-path ".hbd/organize-report.json"
 ```
 
+During organization planning, `pdf2cbz --dry-run`, and `pdf2cbz --validate`, a file
+that changes while being hashed is read again from the beginning after 250 ms and,
+if needed, after another second. The summary counts recovered and persistently
+unstable reads. The organizer JSON report records the path, attempt number and
+changed attributes in `reads.changes`. Actions affected by persistent changes are
+marked `unverifiable` and skipped. Let syncing finish before repeating the scan.
+Apply-time verification and filesystem changes are never retried by this policy.
+
 Add `--canonical` if you also want files already inside the right library moved
 into the standard bundle/product folder layout.
 

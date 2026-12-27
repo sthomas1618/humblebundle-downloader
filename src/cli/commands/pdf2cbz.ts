@@ -32,7 +32,14 @@ import {
 } from '../../tools/pdf2cbz-helpers'
 import { runWithConcurrency } from '../../utils/async'
 import { normalizeFlatProductKey } from '../../utils/fs'
-import { fileDigest, guardFile, moveExclusive, sameFileContent } from '../../utils/safe-files'
+import {
+  fileDigest,
+  guardFile,
+  moveExclusive,
+  sameFileContent,
+  FileChangedError,
+  withReadRetries,
+} from '../../utils/safe-files'
 import { assertPdf2CbzDependencies } from '../pdf2cbz-dependencies'
 import { getOutputPath, resolveInputFiles } from '../pdf2cbz-utils'
 import { resolveCommandConfig } from '../utils/config'
@@ -177,7 +184,8 @@ async function verifiedPair(
   hashes: { pdfSha256?: string; cbzSha256?: string }
 ): Promise<boolean> {
   if (!hashes.pdfSha256 || !hashes.cbzSha256) return false
-  const [pdf, cbz] = await Promise.all([fileDigest(pdfPath), fileDigest(cbzPath)])
+  const pdf = await fileDigest(pdfPath)
+  const cbz = await fileDigest(cbzPath)
   return pdf === hashes.pdfSha256 && cbz === hashes.cbzSha256
 }
 
@@ -909,6 +917,11 @@ async function runPdf2CbzRepairMode(options: {
         }; cbz ${formatByteSize(cbzStats?.size)}`
       )
     } catch (error) {
+      if (options.dryRun && error instanceof FileChangedError) {
+        counts.unverifiable++
+        console.error(`Unverifiable: ${error.message}`)
+        return
+      }
       counts.failed += 1
       const message = error instanceof Error ? error.message : String(error)
       console.error(`Failed validation/repair for ${entry.cbzPath}: ${message}`)
@@ -938,8 +951,27 @@ export const pdf2cbzCommandTestUtils = {
   shouldForceRerenderValidEntry,
 }
 
+function withPreviewReads(
+  run: (input: string | undefined, options: Pdf2CbzOptions) => Promise<void>
+) {
+  return async (input: string | undefined, options: Pdf2CbzOptions) => {
+    if (!options.dryRun && !options.validate) return run(input, options)
+    await withReadRetries(async (reads) => {
+      await run(input, options)
+      for (const change of reads.changes) {
+        console.info(
+          `Changed during read ${change.attempt}: ${change.file} (${change.fields.join(', ')})`
+        )
+      }
+      console.info(
+        `Recovered reads: ${reads.recoveredReads}. Unstable reads: ${reads.unstableReads}.`
+      )
+    })
+  }
+}
+
 export function registerPdf2CbzCommand(program: Command): void {
-  program
+  const command = program
     .command('pdf2cbz')
     .description('Convert comic PDFs into CBZ archives')
     .argument('[glob-or-path]', 'PDF path or glob to process')
@@ -988,7 +1020,8 @@ export function registerPdf2CbzCommand(program: Command): void {
     .addOption(
       new Option('--no-archive-local-products', 'Keep unmatched local PDFs after CBZ generation')
     )
-    .action(async (input: string | undefined, options: Pdf2CbzOptions) => {
+  command.action(
+    withPreviewReads(async (input: string | undefined, options: Pdf2CbzOptions) => {
       const libraryMode = !input
       const shouldResolveConfig = libraryMode || Boolean(options.config || options.library)
       const resolvedConfig = shouldResolveConfig
@@ -1397,6 +1430,12 @@ export function registerPdf2CbzCommand(program: Command): void {
           )
           noteProgress()
         } catch (error) {
+          if (options.dryRun && error instanceof FileChangedError) {
+            counts.skipped++
+            console.error(`Unverifiable: ${error.message}`)
+            noteProgress()
+            return
+          }
           counts.failed += 1
           const message = error instanceof Error ? error.message : String(error)
           if (!options.dryRun && failedTransformContext) {
@@ -1477,4 +1516,5 @@ export function registerPdf2CbzCommand(program: Command): void {
         `Processed ${files.length} PDFs${modeLabel}. Converted: ${counts.converted}, adopted: ${counts.adopted}, skipped: ${counts.skipped}, archived: ${counts.archived}, archive conflicts: ${counts.archiveConflicts}, failed: ${counts.failed}, dry-run: ${counts.dryRun}.${limitLabel}`
       )
     })
+  )
 }

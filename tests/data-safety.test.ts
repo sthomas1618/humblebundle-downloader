@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'bun:test'
-import { mkdirSync, writeFileSync, unlinkSync } from 'node:fs'
+import { describe, expect, it, spyOn } from 'bun:test'
+import fs, { mkdirSync, writeFileSync, unlinkSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { fileDigest, FileChangedError, withReadRetries } from '../src/utils/safe-files'
+import { organizeLibrary } from '../src/organize/organize'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -18,6 +21,175 @@ async function fixture(run: (root: string) => Promise<void>) {
     await rm(root, { recursive: true, force: true })
   }
 }
+
+// Change a file after the stream has read its last byte but before the final stat.
+function changeOnRead(file: string, change: (attempt: number) => void) {
+  const original = fs.createReadStream
+  let attempt = 0
+  return spyOn(fs, 'createReadStream').mockImplementation((name, options) => {
+    const stream = original(name, options)
+    if (name === file) stream.once('end', () => change(++attempt))
+    return stream
+  })
+}
+
+describe('unstable reads', () => {
+  it('restarts the hash on a fresh stream and records the changed fields', () =>
+    fixture(async (root) => {
+      const file = path.join(root, 'book.pdf')
+      await writeFile(file, 'first')
+      const spy = changeOnRead(file, (n) => {
+        if (n === 1) writeFileSync(file, 'second')
+      })
+      try {
+        await withReadRetries(async (summary) => {
+          expect(await fileDigest(file, 'md5')).toBe(
+            createHash('md5').update('second').digest('hex')
+          )
+          expect(summary.recoveredReads).toBe(1)
+          expect(summary.unstableReads).toBe(0)
+          expect(summary.changes[0].fields).toContain('size')
+          expect(spy).toHaveBeenCalledTimes(2)
+        })
+      } finally {
+        spy.mockRestore()
+      }
+    }))
+
+  it('does not retry outside a scan or on unrelated read failures', () =>
+    fixture(async (root) => {
+      const file = path.join(root, 'book.pdf')
+      await writeFile(file, 'first')
+      const spy = changeOnRead(file, () => writeFileSync(file, 'second'))
+      try {
+        await expect(fileDigest(file)).rejects.toBeInstanceOf(FileChangedError)
+        expect(spy).toHaveBeenCalledTimes(1)
+        await withReadRetries(async (summary) => {
+          await expect(fileDigest(path.join(root, 'absent'))).rejects.toMatchObject({
+            code: 'ENOENT',
+          })
+          expect(summary.changes).toHaveLength(0)
+        })
+      } finally {
+        spy.mockRestore()
+      }
+    }))
+
+  it('isolates a file that disappears during a retry', () =>
+    fixture(async (root) => {
+      const file = path.join(root, 'book.pdf')
+      await writeFile(file, 'first')
+      const spy = changeOnRead(file, () => unlinkSync(file))
+      try {
+        await withReadRetries(async (summary) => {
+          await expect(fileDigest(file)).rejects.toBeInstanceOf(FileChangedError)
+          expect(summary.unstableReads).toBe(1)
+          expect(summary.changes.map((change) => change.fields)).toEqual([
+            ['missing'],
+            ['missing'],
+            ['missing'],
+          ])
+        })
+      } finally {
+        spy.mockRestore()
+      }
+    }))
+
+  for (const phase of ['planning', 'deletion']) {
+    it(`isolates changes during ${phase} and processes other products`, () =>
+      fixture(async (root) => {
+        const library = path.join(root, 'Comics')
+        const bundleTitle = 'Humble Comics Bundle: Favorites by Image Comics'
+        const products = ['Saga', 'Paper Girls'].map((productTitle) => ({
+          productTitle,
+          downloads: [
+            {
+              cacheKey: 'one:' + productTitle,
+              filename: productTitle + '.cbz',
+              extension: 'cbz',
+              platform: 'comic',
+            },
+          ],
+        }))
+        const metadataPath = path.join(root, 'metadata.json')
+        await writeFile(
+          metadataPath,
+          JSON.stringify({
+            version: 1,
+            updatedAt: new Date().toISOString(),
+            orders: {
+              one: { orderId: 'one', bundleTitle, products, updatedAt: new Date().toISOString() },
+            },
+          })
+        )
+        for (const { productTitle } of products) {
+          const directory = buildProductFolder(library, bundleTitle, productTitle)
+          await mkdir(directory, { recursive: true })
+          await writeFile(path.join(directory, productTitle + '.cbz'), 'same')
+        }
+        const target = path.join(library, 'Image Comics', 'Saga', 'Saga.cbz')
+        await mkdir(path.dirname(target), { recursive: true })
+        await writeFile(target, 'same')
+        const configPath = path.join(root, 'config.json')
+        const libraries = {
+          comics: { path: library, layout: 'flat' as const, extInclude: ['cbz'] },
+        }
+        await writeFile(
+          configPath,
+          JSON.stringify({ version: 1, defaultLibrary: 'comics', libraries })
+        )
+        let deleting = false
+        let changes = 0
+        const spy = changeOnRead(target, () => {
+          if (phase === 'planning' || deleting)
+            writeFileSync(target, 'same' + 'x'.repeat(++changes))
+        })
+        try {
+          const report = await organizeLibrary({
+            apply: phase === 'deletion',
+            onProgress: (message) => {
+              if (message.startsWith('Removing duplicate')) deleting = true
+            },
+            flat: true,
+            resolveConflicts: 'prefer-largest',
+            config: resolveConfig({
+              metadataPath,
+              defaultLibrary: 'comics',
+              configPath,
+              mediaRoot: root,
+              libraries,
+            }),
+          })
+          expect(
+            await readFile(
+              path.join(buildProductFolder(library, bundleTitle, 'Saga'), 'Saga.cbz'),
+              'utf8'
+            )
+          ).toBe('same')
+          if (phase === 'deletion') {
+            expect(changes).toBe(1)
+            expect(await readFile(target, 'utf8')).toBe('samex')
+            expect(report.removedDuplicate).toBe(0)
+            expect(report.conflicts).toBe(1)
+            expect(report.moved).toBe(1)
+            return
+          }
+          expect(report.reads.unstableReads).toBe(1)
+          expect(report.reads.changes.map((x) => x.attempt)).toEqual([1, 2, 3])
+          expect(report.actions).toContainEqual(
+            expect.objectContaining({ filename: 'Saga.cbz', status: 'unverifiable' })
+          )
+          expect(report.actions).toContainEqual(
+            expect.objectContaining({ filename: 'Paper Girls.cbz', status: 'would-move' })
+          )
+          expect(report.wouldResolveConflict).toBe(0)
+          expect(report.wouldRemoveDuplicate).toBe(0)
+        } finally {
+          spy.mockRestore()
+        }
+      }))
+  }
+})
 
 describe('cleanup safeguards', () => {
   for (const scenario of ['different content', 'missing keeper', 'added file', 'changed keeper']) {
