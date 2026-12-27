@@ -41,9 +41,9 @@ export function registerCleanupCommand(program: Command): void {
     .action(async () => {
       const options = cleanupCommand.optsWithGlobals<CleanupOptions>()
       const { config } = await resolveCommandConfig(cleanupCommand, options)
-      const resolveConflicts = options.resolveConflicts
-      if (resolveConflicts && resolveConflicts !== 'prefer-canonical') {
-        cleanupCommand.error(
+      const resolveConflicts = options.resolveConflicts || undefined
+      if (resolveConflicts !== undefined && resolveConflicts !== 'prefer-canonical') {
+        return cleanupCommand.error(
           `Unsupported --resolve-conflicts strategy "${resolveConflicts}". Supported strategy: prefer-canonical.`,
           { exitCode: 1 }
         )

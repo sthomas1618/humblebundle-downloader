@@ -62,7 +62,7 @@ export async function resolveCommandConfig(
     archiveLocalProducts: options.archiveLocalProducts,
     pdf2cbzConcurrency: options.pdf2cbzConcurrency,
     pdf2cbzArchiveMode: options.pdf2cbzArchiveMode,
-  }) as NonNullable<ConfigOverrides['transform']>
+  } satisfies NonNullable<ConfigOverrides['transform']>)
   const hasTransformOverrides = Object.keys(transformOverrides).length > 0
   const cliOverrides = definedConfigOverrides({
     cookieFile: options.cookieFile,

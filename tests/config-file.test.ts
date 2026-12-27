@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test'
+import { Command } from 'commander'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -63,6 +64,23 @@ describe('config file loading', () => {
         pdf2cbzConcurrency: 4,
         pdf2cbzArchiveMode: 'only',
       })
+    })
+  })
+
+  it('keeps explicit false transform overrides and inherits omitted settings', async () => {
+    await withTemporaryDirectory(async (mediaRoot) => {
+      const config = await writeConfig(mediaRoot, {
+        version: 1,
+        defaultLibrary: 'books',
+        libraries: { books: { path: 'Books' } },
+        transform: { archiveLocalProducts: true, pdf2cbzArchiveMode: 'inline' },
+      })
+      const { config: resolved } = await resolveCommandConfig(new Command(), {
+        config,
+        archiveLocalProducts: false,
+      })
+      expect(resolved.transform.archiveLocalProducts).toBe(false)
+      expect(resolved.transform.pdf2cbzArchiveMode).toBe('inline')
     })
   })
 
