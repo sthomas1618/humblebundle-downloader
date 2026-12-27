@@ -5336,8 +5336,7 @@ describe('organizeLibrary', () => {
       expect(updatedConfig.flatConflictResolution).toBe('prefer-known-md5-then-largest')
       expect(await pathExists(path.join(comicsPath, 'Image Comics', 'Saga', filename))).toBe(true)
       const cache = JSON.parse(await readFile(path.join(comicsPath, '.cache.json'), 'utf8')) as
-        | Record<string, unknown>
-        | undefined
+        Record<string, unknown> | undefined
       expect(cache?.['order-1:saga_vol1.cbz']).toEqual({
         urlLastModified: expect.any(String),
       })
