@@ -66,8 +66,10 @@ export async function runPdfRender(
   jpegQuality = 90
 ): Promise<void> {
   if (tool === 'mutool') {
-    const outputExtension = imageFormat === 'jpg' ? 'jpg' : 'png'
-    const outputTemplate = path.join(outputDirectory, `page-%04d.${outputExtension}`)
+    if (imageFormat === 'jpg') {
+      throw new Error('mutool cannot render JPEG pages. Use pdftoppm for JPEG or select PNG.')
+    }
+    const outputTemplate = path.join(outputDirectory, 'page-%04d.png')
     await runCommand('mutool', ['draw', '-o', outputTemplate, pdfPath])
     return
   }

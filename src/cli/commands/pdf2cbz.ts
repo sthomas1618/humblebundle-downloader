@@ -291,9 +291,6 @@ function archivePdfPath(
   library: ScanLibraryConfig,
   pdfPath: string
 ): string | undefined {
-  if (!library.archiveFormats?.includes('pdf')) {
-    return undefined
-  }
   const archiveLibraryPath = getArchiveLibraryPath(config, library)
   if (!archiveLibraryPath) {
     return undefined
@@ -313,12 +310,17 @@ function resolvePdfArchivePath(
   pdfPath: string,
   hasHumbleMatch: boolean,
   hasLocalProduct: boolean,
-  transformConfig: Pdf2CbzTransformConfig
+  transformConfig: Partial<Pdf2CbzTransformConfig>
 ): string | undefined {
-  if (!config || !library) {
+  if (!config || !library || transformConfig.pdf2cbzArchiveMode === 'skip') {
     return undefined
   }
-  if (hasHumbleMatch || (hasLocalProduct && transformConfig.archiveLocalProducts)) {
+  if (
+    hasHumbleMatch ||
+    (hasLocalProduct &&
+      transformConfig.archiveLocalProducts &&
+      library.archiveFormats?.includes('pdf'))
+  ) {
     return archivePdfPath(config, library, pdfPath)
   }
   return undefined
@@ -491,13 +493,6 @@ function findEnrichedFile(
   return enrichedMetadata?.files.find((file) => sameResolvedPath(file.path, pdfPath))
 }
 
-async function getEnrichedFile(
-  enrichedMetadata: EnrichedMetadataData | undefined,
-  pdfPath: string
-): Promise<EnrichedMetadataFile | undefined> {
-  return findEnrichedFile(enrichedMetadata, pdfPath) ?? (await inspectEnrichedMetadataFile(pdfPath))
-}
-
 function firstRawMetadataValue(
   enrichedFile: EnrichedMetadataFile | undefined,
   keys: string[]
@@ -588,9 +583,15 @@ async function buildLocalProductIdentity(
   pdfPath: string,
   context: ComicInfoContext,
   cacheKey: string,
-  library?: ScanLibraryConfig
+  library?: ScanLibraryConfig,
+  sourcePdfPath = pdfPath
 ): Promise<LocalProductIdentity> {
-  const enrichedFile = await getEnrichedFile(context.enrichedMetadata, pdfPath)
+  const enrichedFile =
+    findEnrichedFile(context.enrichedMetadata, pdfPath) ??
+    (sourcePdfPath === pdfPath
+      ? undefined
+      : findEnrichedFile(context.enrichedMetadata, sourcePdfPath)) ??
+    (await inspectEnrichedMetadataFile(sourcePdfPath))
   const relativePath = library ? path.relative(library.path, pdfPath) : cacheKey
   const filenameTitle = path.basename(pdfPath, path.extname(pdfPath))
   const parentFolder = path.basename(path.dirname(pdfPath))
@@ -819,7 +820,8 @@ async function runPdf2CbzRepairMode(options: {
               entry.pdfOriginalPath ?? sourcePdfPath,
               options.comicInfoContext,
               cacheKey,
-              pdfLibrary
+              pdfLibrary,
+              sourcePdfPath
             )
           : undefined
       const renderImageFormat = selectRenderImageFormat({
@@ -1159,7 +1161,7 @@ export function registerPdf2CbzCommand(program: Command): void {
           const localProduct = trackLocalProduct
             ? await buildLocalProductIdentity(pdfPath, comicInfoContext, cacheKey, pdfLibrary)
             : undefined
-          const targetArchivePath = resolvePdfArchivePath(
+          const effectiveArchivePath = resolvePdfArchivePath(
             config,
             pdfLibrary,
             pdfPath,
@@ -1167,7 +1169,6 @@ export function registerPdf2CbzCommand(program: Command): void {
             Boolean(localProduct),
             transformConfig
           )
-          const effectiveArchivePath = archiveMode === 'skip' ? undefined : targetArchivePath
           const shouldArchiveFreshPdf =
             effectiveArchivePath &&
             entry?.archiveStatus !== 'moved' &&
@@ -1489,7 +1490,15 @@ export function registerPdf2CbzCommand(program: Command): void {
           if (existingEntry?.archiveStatus === 'moved') {
             continue
           }
-          const archivePath = archivePdfPath(config, library, pdfPath)
+          const humbleComicInfoFields = buildComicInfoFields(pdfPath, comicInfoContext)
+          const archivePath = resolvePdfArchivePath(
+            config,
+            library,
+            pdfPath,
+            Boolean(humbleComicInfoFields),
+            transformConfig.trackLocalProducts,
+            transformConfig
+          )
           if (!archivePath) {
             continue
           }
@@ -1498,10 +1507,15 @@ export function registerPdf2CbzCommand(program: Command): void {
           if (!archivedPdfStats || !cbzStats) {
             continue
           }
-          const humbleComicInfoFields = buildComicInfoFields(pdfPath, comicInfoContext)
           const localProduct =
             !humbleComicInfoFields && transformConfig.trackLocalProducts
-              ? await buildLocalProductIdentity(pdfPath, comicInfoContext, cacheKey, library)
+              ? await buildLocalProductIdentity(
+                  pdfPath,
+                  comicInfoContext,
+                  cacheKey,
+                  library,
+                  archivePath
+                )
               : undefined
           if (options.dryRun) {
             if (!claimLimitedWork()) {

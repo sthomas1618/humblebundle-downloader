@@ -428,7 +428,8 @@ or series metadata where available.
 
 If `archiveRoot` is configured, successfully converted Humble PDFs are moved to the archive mirror
 for that library. By default, `pdf2cbz` converts and checkpoints cache entries first, then archives
-source PDFs in a second phase. Local PDFs are also archived by default; set
+source PDFs in a second phase. Humble matches are independent of `archiveFormats`. Local PDFs
+require `pdf` in the library's `archiveFormats` to qualify for archiving. Set
 `transform.archiveLocalProducts` to `false` or pass `--no-archive-local-products` to keep local
 source PDFs beside generated CBZs. Set `transform.trackLocalProducts` to `false` or pass
 `--no-track-local-products` to keep unmatched PDFs as bare transform entries without local

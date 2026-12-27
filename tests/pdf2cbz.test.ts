@@ -15,7 +15,7 @@ import {
 } from '../src/cli/commands/pdf2cbz'
 import { resolveConfig } from '../src/config'
 import { pdf2cbzTestUtils } from '../src/tools/pdf2cbz'
-import { createCbz } from '../src/tools/pdf2cbz-helpers'
+import { createCbz, runPdfRender } from '../src/tools/pdf2cbz-helpers'
 
 async function pathExists(filePath: string): Promise<boolean> {
   try {
@@ -564,7 +564,40 @@ describe('pdf2cbz naming and preservation helpers', () => {
     ).toBeUndefined()
   })
 
-  it('requires local libraries to opt in to PDF archives', () => {
+  it('rejects JPEG rendering with mutool before starting the renderer', async () => {
+    await expect(runPdfRender('issue.pdf', '.', 'mutool', 'jpg')).rejects.toThrow(
+      'mutool cannot render JPEG pages. Use pdftoppm'
+    )
+  })
+
+  it('keeps the original identity and reads manga metadata from the archived PDF', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'hbd-repair-'))
+    try {
+      const library = { name: 'local', path: path.join(root, 'Library') }
+      const original = path.join(library.path, 'Series', 'issue.pdf')
+      const archived = path.join(root, 'archived.pdf')
+      await writeFile(
+        archived,
+        '%PDF-1.7\n<x:xmpmeta><rdf:RDF><rdf:Description><calibre:series>Manga Classics</calibre:series></rdf:Description></rdf:RDF></x:xmpmeta>\n%%EOF'
+      )
+      const localProduct = await pdf2cbzCommandTestUtils.buildLocalProductIdentity(
+        original,
+        {},
+        'issue',
+        library,
+        archived
+      )
+      expect(localProduct.localProductKey).toBe(`local:${path.join('Series', 'issue.pdf')}`)
+      expect(localProduct.series).toBe('Manga Classics')
+      expect(
+        pdf2cbzCommandTestUtils.selectRenderImageFormat({ pdfPath: original, localProduct })
+      ).toBe('png')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('requires PDF archive opt-in only for local products, even in a mixed library', () => {
     const mediaRoot = path.resolve('MediaRoot')
     const config = resolveConfig({
       defaultLibrary: 'local_comics',
@@ -580,6 +613,12 @@ describe('pdf2cbz naming and preservation helpers', () => {
     const library = config.scanLibraries.find((scanLibrary) => scanLibrary.name === 'local_comics')
     const pdfPath = path.join(mediaRoot, 'Local Comics', 'Example Series', 'issue-001.pdf')
 
+    expect(
+      pdf2cbzCommandTestUtils.resolvePdfArchivePath(config, library, pdfPath, true, false, {
+        trackLocalProducts: false,
+        archiveLocalProducts: false,
+      })
+    ).toBe(path.join(mediaRoot, 'Archive', 'Local Comics', 'Example Series', 'issue-001.pdf'))
     expect(
       pdf2cbzCommandTestUtils.resolvePdfArchivePath(config, library, pdfPath, false, true, {
         trackLocalProducts: true,
@@ -610,6 +649,13 @@ describe('pdf2cbz naming and preservation helpers', () => {
         archiveLocalProducts: true,
       })
     ).toThrow('Refusing to archive source PDF into its source library')
+    expect(
+      pdf2cbzCommandTestUtils.resolvePdfArchivePath(config, library, pdfPath, false, true, {
+        trackLocalProducts: true,
+        archiveLocalProducts: true,
+        pdf2cbzArchiveMode: 'skip',
+      })
+    ).toBeUndefined()
   })
 
   it('archives cache-fresh PDFs from a configured local-only library without Humble auth', async () => {
