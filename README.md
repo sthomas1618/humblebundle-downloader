@@ -505,6 +505,27 @@ Older entries without hashes, modified files, and unverified extractions are lef
 with `--repair --force`. To rebuild, verify the source PDF and back up the CBZ before
 running conversion with `--overwrite`, or choose a separate `--out` directory.
 
+To inventory historical conversions without changing media or the transform cache:
+
+```sh
+hbd pdf2cbz --config .hbd/config.json --library comics --verify-legacy --limit 25 --report-path comics-review.json
+```
+
+Repeat the command to scan the next batch. The JSON report doubles as a checkpoint,
+saved every ten records and at completion. It defaults to `.hbd-verify-legacy-<folder>.json`
+in the working directory. Keep it private: it contains paths and fingerprints.
+Unchanged records are reused based on file stats, cache entries and metadata. Choose
+a fresh report path to force a rescan. Reading cloud files can trigger downloads.
+
+Verification uses `pdfinfo`, ZIP entry checksums, page counts and image extensions.
+A `native` CBZ matches a Humble download checksum and available size, even after
+renaming or losing the PDF. Missing Humble metadata limits detection. A `verified`
+render matches both existing generation hashes. A structurally consistent `legacy`
+pair lacks that proof. `modified` indicates a cached size or hash mismatch;
+`unverifiable` covers missing files, conflicts and failed checks. Review issues
+even for native matches. Counts alone cannot establish visual fidelity, and newly
+observed hashes never authorize repairs or archiving.
+
 Use `--validate` to audit existing transform-cache CBZs against their source PDFs without rewriting
 archives. Use `--repair` to validate existing CBZs and regenerate only the invalid ones from the
 active or archived source PDF; repair mode uses the same JPEG/PNG selection rule,

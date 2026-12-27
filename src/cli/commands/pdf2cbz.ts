@@ -25,6 +25,7 @@ import {
 } from '../../download/enriched-metadata'
 import { loadMetadata, type MetadataData, type MetadataProduct } from '../../download/metadata'
 import { convertPdfToCbz } from '../../tools/pdf2cbz'
+import { verifyLegacy } from '../../tools/verify-legacy'
 import {
   validateCbzAgainstPdf,
   type ComicInfoFields,
@@ -58,6 +59,8 @@ type Pdf2CbzOptions = {
   dryRun?: boolean
   render?: boolean
   validate?: boolean
+  verifyLegacy?: boolean
+  reportPath?: string
   repair?: boolean
   trackLocalProducts?: boolean
   archiveLocalProducts?: boolean
@@ -645,7 +648,7 @@ function selectionPath(file: string): string {
 function shouldIncludeRepairCandidate(
   candidate: RepairCandidate,
   library: ScanLibraryConfig | undefined,
-  selectedFiles: Set<string> | undefined
+  selectedFiles?: Set<string>
 ): boolean {
   const cbzPath = candidate.entry.cbzPath
   const pdfPath = candidate.entry.pdfOriginalPath
@@ -955,7 +958,7 @@ function withPreviewReads(
   run: (input: string | undefined, options: Pdf2CbzOptions) => Promise<void>
 ) {
   return async (input: string | undefined, options: Pdf2CbzOptions) => {
-    if (!options.dryRun && !options.validate) return run(input, options)
+    if (!options.dryRun && !options.validate && !options.verifyLegacy) return run(input, options)
     await withReadRetries(async (reads) => {
       await run(input, options)
       for (const change of reads.changes) {
@@ -998,6 +1001,11 @@ export function registerPdf2CbzCommand(program: Command): void {
       ])
     )
     .option('--dry-run', 'Print actions without writing CBZs or cache', false)
+    .option(
+      '--verify-legacy',
+      'Inspect cached PDF/CBZ pairs and resume a read-only verification report'
+    )
+    .option('--report-path <path>', 'JSON checkpoint for --verify-legacy')
     .option('--render', 'Render full PDF pages (now the default)', false)
     .option(
       '--validate',
@@ -1022,6 +1030,23 @@ export function registerPdf2CbzCommand(program: Command): void {
     )
   command.action(
     withPreviewReads(async (input: string | undefined, options: Pdf2CbzOptions) => {
+      if (options.reportPath && !options.verifyLegacy)
+        program.error('--report-path requires --verify-legacy.')
+      if (
+        options.verifyLegacy &&
+        (input ||
+          options.repair ||
+          options.validate ||
+          options.force ||
+          options.overwrite ||
+          options.render ||
+          options.out ||
+          options.archiveMode)
+      ) {
+        program.error(
+          '--verify-legacy operates on a library. Omit path inputs, conversion, archive and repair options.'
+        )
+      }
       const libraryMode = !input
       const shouldResolveConfig = libraryMode || Boolean(options.config || options.library)
       const resolvedConfig = shouldResolveConfig
@@ -1038,6 +1063,47 @@ export function registerPdf2CbzCommand(program: Command): void {
         : undefined
       const config = resolvedConfig?.config
       const library = config ? selectedLibrary(config) : undefined
+      if (options.verifyLegacy) {
+        if (!config || !library) return program.error('--verify-legacy requires a library.')
+        if (
+          options.limit !== undefined &&
+          (!Number.isSafeInteger(options.limit) || options.limit < 1)
+        )
+          program.error('--limit must be a positive integer.')
+        await assertPdf2CbzDependencies({ validate: true }, program)
+        const cache = await loadCache(config.libraryPath, config.cachePath)
+        const candidates = getPdfCbzEntries(cache)
+          .map(([cacheKey, entry]) => ({ cacheKey, entry }))
+          .filter((candidate) => shouldIncludeRepairCandidate(candidate, library))
+          .map((candidate) => ({ ...candidate, pdf: resolveRepairSourcePdf(candidate.entry) }))
+        if (candidates.length === 0)
+          program.error(
+            'No cached PDF/CBZ records found. Check the selected library and cache path.'
+          )
+        const metadata = await loadMetadata(config.libraryPath, config.metadataPath)
+        if (Object.keys(metadata.orders).length === 0)
+          console.warn('No Humble metadata available. Native downloads cannot be identified.')
+        const file = path.resolve(
+          options.reportPath ?? `.hbd-verify-legacy-${path.basename(library.path)}.json`
+        )
+        try {
+          const { report, reused, scanned } = await verifyLegacy(
+            candidates,
+            metadata,
+            path.resolve(library.path),
+            file,
+            options.limit
+          )
+          console.info(
+            `Legacy verification: ${scanned} scanned, ${reused} resumed, ${report.remaining} remaining. ${JSON.stringify(report.counts)}. Report: ${file}`
+          )
+        } catch (error) {
+          program.error(
+            `Legacy verification failed: ${error instanceof Error ? error.message : String(error)}`
+          )
+        }
+        return
+      }
       const resolvedInput = libraryMode ? library?.path : input
       if (!resolvedInput) {
         program.error('No PDF files found to process.', { exitCode: 1 })

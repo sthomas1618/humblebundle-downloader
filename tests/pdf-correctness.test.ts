@@ -12,6 +12,7 @@ import {
 import { getPdfCbzEntries, loadCache, saveCache } from '../src/download/cache'
 import { createCbz, inspectCbzImageSet } from '../src/tools/pdf2cbz-helpers'
 import { fileDigest } from '../src/utils/safe-files'
+import { verifyLegacy } from '../src/tools/verify-legacy'
 
 function stream(data: string, attributes = '') {
   return `<< ${attributes} /Length ${data.length} >>\nstream\n${data}\nendstream`
@@ -143,7 +144,84 @@ describe('PDF conversion safety', () => {
     }
   })
 
+  it('resumes past missing files and recognizes native downloads by content, not name', async () => {
+    const image = path.join(root, 'page.jpg')
+    await writeFile(image, 'page')
+    await createCbz(cbz, [image])
+    const entry = { pdfMtimeMs: 0, pdfSize: 0, cbzPath: cbz, lastGeneratedMs: 0 }
+    const candidates = [
+      { cacheKey: 'missing', entry: { ...entry, cbzPath: path.join(root, 'missing.cbz') } },
+      { cacheKey: 'native', entry },
+    ]
+    const download = {
+      cacheKey: 'original',
+      extension: 'cbz',
+      platform: 'ebook',
+      filename: 'original.cbz',
+      md5: await fileDigest(cbz, 'md5'),
+    }
+    const metadata = {
+      version: 1 as const,
+      updatedAt: 'now',
+      orders: {
+        one: {
+          orderId: 'one',
+          bundleTitle: 'Bundle',
+          updatedAt: 'now',
+          products: [{ productTitle: 'Issue', downloads: [download] }],
+        },
+      },
+    }
+    const file = path.join(root, 'report.json')
+    function scan() {
+      return verifyLegacy(candidates, metadata, root, file, 1)
+    }
+    const first = await scan()
+    expect(first.report.remaining).toBe(1)
+    const result = await scan()
+    expect(result.reused).toBe(1)
+    expect(result.report.counts.native).toBe(1)
+    expect(result.report.rows[1].cbz?.images).toBe(1)
+    expect(await scan()).toMatchObject({ scanned: 0 })
+    const bytes = await readFile(cbz)
+    const central = bytes.indexOf(Buffer.from('504b0102', 'hex'))
+    expect(central).toBeGreaterThan(0)
+    bytes[central + 16] ^= 1
+    await writeFile(cbz, bytes)
+    await expect(inspectCbzImageSet(cbz, true)).rejects.toThrow('integrity')
+    const changed = await scan()
+    expect(changed.report.counts.native).toBe(0)
+    await writeFile(file, '{}')
+    await expect(scan()).rejects.toThrow('different --report-path')
+    expect(await readFile(file, 'utf8')).toBe('{}')
+  })
+
   const poppler = it.skipIf(!Bun.which('pdfinfo') || !Bun.which('pdftoppm'))
+  poppler(
+    'reports trusted, modified and legacy pairs without changing files or promoting hashes',
+    async () => {
+      await run(pdf)
+      const file = path.join(root, 'report.json')
+      async function scan() {
+        await run('--library-path', root, '--verify-legacy', '--report-path', file)
+        return JSON.parse(await readFile(file, 'utf8')).rows[0]
+      }
+      const cache = await loadCache(root)
+      const [[, entry]] = getPdfCbzEntries(cache)
+      expect(await scan()).toMatchObject({ classification: 'verified' })
+      await writeFile(pdf, comic().replace('Hello', 'World'))
+      expect(await scan()).toMatchObject({ classification: 'modified' })
+      delete entry.pdfSha256
+      delete entry.cbzSha256
+      await saveCache(root, cache)
+      const original = await readFile(cbz)
+      expect(await scan()).toMatchObject({ classification: 'legacy' })
+      expect(await loadCache(root)).toEqual(cache)
+      expect(await readFile(cbz)).toEqual(original)
+      expect(await readFile(pdf, 'utf8')).toBe(comic().replace('Hello', 'World'))
+    },
+    20_000
+  )
   poppler(
     'renders full pages for a logo over text and uneven image distribution',
     async () => {

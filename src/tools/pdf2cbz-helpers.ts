@@ -1,4 +1,5 @@
 import { createWriteStream } from 'node:fs'
+import * as zlib from 'node:zlib'
 import { randomUUID } from 'node:crypto'
 import { access, readdir, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
@@ -123,7 +124,41 @@ export function validatePdfImageSet(
   }
 }
 
-export async function inspectCbzImageSet(cbzPath: string): Promise<CbzImageSetInspection> {
+// Older Bun releases lack node:zlib.crc32. ZIP uses the reflected IEEE polynomial.
+const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
+  for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ (value & 1 ? 0xed_b8_83_20 : 0)
+  return value
+})
+
+function updateCrc(chunk: Buffer, previous: number) {
+  if (typeof zlib.crc32 === 'function') return zlib.crc32(chunk, previous)
+  let crc = ~previous
+  for (const byte of chunk) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 255]
+  return ~crc >>> 0
+}
+
+async function verifyEntry(zip: yauzl.ZipFile, entry: yauzl.Entry): Promise<void> {
+  let crc = 0
+  let bytes = 0
+  await new Promise<void>((resolve, reject) => {
+    zip.openReadStream(entry, (error, input) => {
+      if (error || !input) return reject(error ?? new Error('Missing ZIP stream'))
+      input.once('error', reject)
+      input.once('end', resolve)
+      input.on('data', (chunk: Buffer) => {
+        bytes += chunk.length
+        crc = updateCrc(chunk, crc)
+      })
+    })
+  })
+  if (bytes !== entry.uncompressedSize || crc !== entry.crc32)
+    throw new Error(`ZIP integrity check failed for ${entry.fileName}`)
+}
+
+export async function inspectCbzImageSet(
+  cbzPath: string,
+  verifyContents = false
+): Promise<CbzImageSetInspection> {
   return await new Promise<CbzImageSetInspection>((resolve, reject) => {
     yauzl.open(cbzPath, { lazyEntries: true }, (error, zipfile) => {
       if (error || !zipfile) {
@@ -149,7 +184,15 @@ export async function inspectCbzImageSet(cbzPath: string): Promise<CbzImageSetIn
           entries.push(entry.fileName)
           extensions.add(extension)
         }
-        zipfile.readEntry()
+        if (verifyContents && !entry.fileName.endsWith('/')) {
+          void verifyEntry(zipfile, entry).then(
+            () => zipfile.readEntry(),
+            (error) => {
+              close()
+              reject(error)
+            }
+          )
+        } else zipfile.readEntry()
       })
 
       zipfile.on('end', () => {
