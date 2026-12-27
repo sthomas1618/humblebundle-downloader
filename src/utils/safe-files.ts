@@ -21,9 +21,12 @@ export async function guardFile(file: string): Promise<() => Promise<void>> {
   }
 }
 
-async function fileDigest(file: string): Promise<string> {
+export async function fileDigest(
+  file: string,
+  algorithm: 'sha256' | 'md5' = 'sha256'
+): Promise<string> {
   const check = await guardFile(file)
-  const hash = createHash('sha256')
+  const hash = createHash(algorithm)
   for await (const chunk of createReadStream(file)) hash.update(chunk)
   await check()
   return hash.digest('hex')

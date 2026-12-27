@@ -1,7 +1,5 @@
 import { existsSync } from 'node:fs'
-import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { copyFile, mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
+import { rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 
 import { Option, type Command } from 'commander'
@@ -34,9 +32,9 @@ import {
 } from '../../tools/pdf2cbz-helpers'
 import { runWithConcurrency } from '../../utils/async'
 import { normalizeFlatProductKey } from '../../utils/fs'
-import { commonParentDirectory } from '../../utils/path'
+import { fileDigest, guardFile, moveExclusive, sameFileContent } from '../../utils/safe-files'
 import { assertPdf2CbzDependencies } from '../pdf2cbz-dependencies'
-import { getOutputPath, isGlobInput, resolveInputFiles } from '../pdf2cbz-utils'
+import { getOutputPath, resolveInputFiles } from '../pdf2cbz-utils'
 import { resolveCommandConfig } from '../utils/config'
 
 type Pdf2CbzOptions = {
@@ -137,7 +135,7 @@ type RenderFormatContext = {
 }
 
 function isSamePath(left: string, right: string): boolean {
-  return path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase()
+  return path.relative(left, right) === ''
 }
 
 function isPathInsideOrSame(childPath: string, parentPath: string): boolean {
@@ -173,55 +171,14 @@ async function fileStats(filePath: string): Promise<PdfFileStats | undefined> {
   }
 }
 
-async function fileSha256(filePath: string): Promise<string | undefined> {
-  try {
-    return await new Promise((resolve, reject) => {
-      const hash = createHash('sha256')
-      const stream = createReadStream(filePath)
-      stream.on('error', reject)
-      stream.on('data', (chunk) => hash.update(chunk))
-      stream.on('end', () => resolve(hash.digest('hex')))
-    })
-  } catch {
-    return undefined
-  }
-}
-
-async function sameFileContent(left: string, right: string): Promise<boolean | undefined> {
-  const [leftHash, rightHash] = await Promise.all([fileSha256(left), fileSha256(right)])
-  if (!leftHash || !rightHash) {
-    return undefined
-  }
-  return leftHash === rightHash
-}
-
-function isCrossDeviceRenameError(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as { code?: unknown }).code === 'EXDEV'
-  )
-}
-
-async function moveFileAcrossDevices(sourcePath: string, targetPath: string): Promise<void> {
-  const temporaryPath = path.join(
-    path.dirname(targetPath),
-    `.${path.basename(targetPath)}.${process.pid}.${randomUUID()}.tmp`
-  )
-
-  try {
-    await copyFile(sourcePath, temporaryPath)
-    const copied = await sameFileContent(sourcePath, temporaryPath)
-    if (!copied) {
-      throw new Error(`Archive copy verification failed: ${sourcePath} -> ${targetPath}`)
-    }
-    await rename(temporaryPath, targetPath)
-    await rm(sourcePath, { force: false })
-  } catch (error) {
-    await rm(temporaryPath, { force: true })
-    throw error
-  }
+async function verifiedPair(
+  pdfPath: string,
+  cbzPath: string,
+  hashes: { pdfSha256?: string; cbzSha256?: string }
+): Promise<boolean> {
+  if (!hashes.pdfSha256 || !hashes.cbzSha256) return false
+  const [pdf, cbz] = await Promise.all([fileDigest(pdfPath), fileDigest(cbzPath)])
+  return pdf === hashes.pdfSha256 && cbz === hashes.cbzSha256
 }
 
 function selectedLibrary(config: AppConfig): ScanLibraryConfig {
@@ -247,31 +204,6 @@ function libraryOutputPath(pdfPath: string, libraryRoot: string, outDirectory?: 
   const relativePath = path.relative(libraryRoot, pdfPath)
   const parsed = path.parse(relativePath)
   return path.join(path.resolve(outDirectory), parsed.dir, `${parsed.name}.cbz`)
-}
-
-async function collectCbzFiles(rootPath: string): Promise<string[]> {
-  const files: string[] = []
-
-  async function visit(currentPath: string): Promise<void> {
-    let entries
-    try {
-      entries = await readdir(currentPath, { withFileTypes: true })
-    } catch {
-      return
-    }
-
-    for (const entry of entries) {
-      const entryPath = path.join(currentPath, entry.name)
-      if (entry.isDirectory()) {
-        await visit(entryPath)
-      } else if (entry.isFile() && path.extname(entry.name).toLowerCase() === '.cbz') {
-        files.push(entryPath)
-      }
-    }
-  }
-
-  await visit(rootPath)
-  return files.sort((left, right) => left.localeCompare(right))
 }
 
 function libraryForPath(
@@ -354,8 +286,12 @@ async function archivePdf(
   const existingStats = await fileStats(targetPath)
   if (existingStats) {
     if (existingStats.size === pdfStats.size) {
+      const checkOriginal = await guardFile(pdfPath)
+      const checkArchive = await guardFile(targetPath)
       const duplicate = await sameFileContent(pdfPath, targetPath)
       if (duplicate) {
+        await checkOriginal()
+        await checkArchive()
         await rm(pdfPath, { force: false })
         return { archivePdfPath: targetPath, archiveStatus: 'duplicate-removed' }
       }
@@ -363,9 +299,7 @@ async function archivePdf(
         archivePdfPath: targetPath,
         archiveStatus: 'conflict',
         archiveConflictReason:
-          duplicate === false
-            ? 'Archive target already exists with the same file size but different content.'
-            : 'Archive target already exists and content identity could not be verified.',
+          'Archive target already exists with the same file size but different content.',
       }
     }
     return {
@@ -375,15 +309,7 @@ async function archivePdf(
     }
   }
 
-  await mkdir(path.dirname(targetPath), { recursive: true })
-  try {
-    await rename(pdfPath, targetPath)
-  } catch (error) {
-    if (!isCrossDeviceRenameError(error)) {
-      throw error
-    }
-    await moveFileAcrossDevices(pdfPath, targetPath)
-  }
+  await moveExclusive(pdfPath, targetPath)
   return { archivePdfPath: targetPath, archiveStatus: 'moved' }
 }
 
@@ -518,12 +444,12 @@ function findMetadataProduct(
   )
 }
 
-function findUniqueMetadataMatch(
+function metadataMatches(
   metadata: MetadataData | undefined,
   pdfPath: string
-): EnrichedMetadataMatch | undefined {
+): EnrichedMetadataMatch[] {
   if (!metadata) {
-    return undefined
+    return []
   }
   const filename = path.basename(pdfPath).toLowerCase()
   const matches: EnrichedMetadataMatch[] = []
@@ -543,18 +469,41 @@ function findUniqueMetadataMatch(
       }
     }
   }
-  return matches.length === 1 ? matches[0] : undefined
+  return matches
+}
+
+// Enriched matches were indexed by filename. Recheck against the current PDF
+// before granting Humble-specific archive permissions.
+async function identifyPdf(pdfPath: string, context: ComicInfoContext, source = pdfPath) {
+  const matches = metadataMatches(context.humbleMetadata, pdfPath)
+  const uncertain = { fields: undefined, uncertain: true }
+  if (matches.length === 0) {
+    return {
+      fields: undefined,
+      uncertain: Boolean(findEnrichedFile(context.enrichedMetadata, pdfPath)?.matches.length),
+    }
+  }
+  if (matches.length !== 1) return uncertain
+  const match = matches[0]
+  const download = findMetadataProduct(context.humbleMetadata, match)?.downloads.find(
+    (item) => item.cacheKey === match.cacheKey
+  )
+  if (!download || (!download.fileSize && !download.md5)) return uncertain
+  const sourceStats = await stat(source)
+  if (download.fileSize && download.fileSize !== sourceStats.size) return uncertain
+  if (download.md5 && download.md5.toLowerCase() !== (await fileDigest(source, 'md5')))
+    return uncertain
+  return { fields: buildComicInfoFields(pdfPath, context, match), uncertain: false }
 }
 
 export function buildComicInfoFields(
   pdfPath: string,
-  context: ComicInfoContext
+  context: ComicInfoContext,
+  verifiedMatch?: EnrichedMetadataMatch
 ): ComicInfoFields | undefined {
   const enrichedFile = findEnrichedFile(context.enrichedMetadata, pdfPath)
-  const match =
-    enrichedFile?.matches.length === 1
-      ? enrichedFile.matches[0]
-      : findUniqueMetadataMatch(context.humbleMetadata, pdfPath)
+  const matches = verifiedMatch ? [verifiedMatch] : metadataMatches(context.humbleMetadata, pdfPath)
+  const match = matches.length === 1 ? matches[0] : undefined
   if (!match) {
     return undefined
   }
@@ -667,13 +616,22 @@ type RepairCandidate = {
 }
 
 function resolveRepairSourcePdf(entry: RepairCandidate['entry']): string | undefined {
-  if (entry.archivePdfPath && existsSync(entry.archivePdfPath)) {
+  if (
+    (entry.archiveStatus === 'moved' || entry.archiveStatus === 'duplicate-removed') &&
+    entry.archivePdfPath &&
+    existsSync(entry.archivePdfPath)
+  ) {
     return entry.archivePdfPath
   }
   if (entry.pdfOriginalPath && existsSync(entry.pdfOriginalPath)) {
     return entry.pdfOriginalPath
   }
   return undefined
+}
+
+function selectionPath(file: string): string {
+  const resolved = path.resolve(file)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 
 function shouldIncludeRepairCandidate(
@@ -685,18 +643,18 @@ function shouldIncludeRepairCandidate(
   const pdfPath = candidate.entry.pdfOriginalPath
   if (selectedFiles) {
     return Boolean(
-      (pdfPath && selectedFiles.has(path.resolve(pdfPath).toLowerCase())) ||
-      (candidate.entry.archivePdfPath &&
-        selectedFiles.has(path.resolve(candidate.entry.archivePdfPath).toLowerCase()))
+      (pdfPath && selectedFiles.has(selectionPath(pdfPath))) ||
+      ((candidate.entry.archiveStatus === 'moved' ||
+        candidate.entry.archiveStatus === 'duplicate-removed') &&
+        candidate.entry.archivePdfPath &&
+        selectedFiles.has(selectionPath(candidate.entry.archivePdfPath)))
     )
   }
   if (!library) {
     return true
   }
-  return (
-    isPathInsideOrSame(cbzPath, library.path) ||
-    Boolean(pdfPath && isPathInsideOrSame(pdfPath, library.path))
-  )
+  if (candidate.entry.libraryPath) return isSamePath(candidate.entry.libraryPath, library.path)
+  return isPathInsideOrSame(pdfPath ?? cbzPath, library.path)
 }
 
 function formatValidationSummary(
@@ -730,6 +688,7 @@ async function runPdf2CbzRepairMode(options: {
   cacheLibraryPath: string
   cachePath?: string
   library?: ScanLibraryConfig
+  out?: string
   selectedFiles?: string[]
   comicInfoContext: ComicInfoContext
   transformConfig: Pdf2CbzTransformConfig
@@ -741,10 +700,23 @@ async function runPdf2CbzRepairMode(options: {
   concurrency: number
 }): Promise<Pdf2CbzRepairCounts> {
   const selectedFileSet = options.selectedFiles
-    ? new Set(options.selectedFiles.map((file) => path.resolve(file).toLowerCase()))
+    ? new Set(options.selectedFiles.map((file) => selectionPath(file)))
     : undefined
   const candidates = getPdfCbzEntries(options.cache)
     .map(([cacheKey, entry]) => ({ cacheKey, entry }))
+    .filter(
+      ({ entry }) =>
+        !options.out ||
+        Boolean(
+          entry.pdfOriginalPath &&
+          isSamePath(
+            entry.cbzPath,
+            entry.libraryPath
+              ? libraryOutputPath(entry.pdfOriginalPath, entry.libraryPath, options.out)
+              : getOutputPath(entry.pdfOriginalPath, options.out)
+          )
+        )
+    )
     .filter((candidate) =>
       shouldIncludeRepairCandidate(candidate, options.library, selectedFileSet)
     )
@@ -799,6 +771,15 @@ async function runPdf2CbzRepairMode(options: {
     }
 
     try {
+      if (
+        entry.transformStatus !== 'generated' ||
+        entry.conversionMode !== 'rendered' ||
+        !(await verifiedPair(sourcePdfPath, entry.cbzPath, entry))
+      ) {
+        counts.unverifiable++
+        console.log(`Unverifiable: ${entry.cbzPath}; missing generation evidence or changed files.`)
+        return
+      }
       const validation = await validateCbzAgainstPdf(sourcePdfPath, entry.cbzPath)
       counts.checked += 1
       const summary = formatValidationSummary(
@@ -811,9 +792,11 @@ async function runPdf2CbzRepairMode(options: {
       const pdfLibrary = entry.libraryPath
         ? ({ name: entry.libraryName, path: entry.libraryPath } satisfies ScanLibraryConfig)
         : options.library
-      const humbleComicInfoFields = buildComicInfoFields(entry.pdfOriginalPath ?? sourcePdfPath, {
-        ...options.comicInfoContext,
-      })
+      const { fields: humbleComicInfoFields } = await identifyPdf(
+        entry.pdfOriginalPath ?? sourcePdfPath,
+        options.comicInfoContext,
+        sourcePdfPath
+      )
       const localProduct =
         !humbleComicInfoFields && options.transformConfig.trackLocalProducts
           ? await buildLocalProductIdentity(
@@ -840,9 +823,7 @@ async function runPdf2CbzRepairMode(options: {
         console.log(`Validated CBZ: ${entry.cbzPath}; ${summary}`)
         if (
           !options.dryRun &&
-          (entry.pageCount !== validation.pageCount ||
-            entry.imageCount !== validation.imageCount ||
-            entry.conversionMode === undefined)
+          (entry.pageCount !== validation.pageCount || entry.imageCount !== validation.imageCount)
         ) {
           const cbzStats = await fileStats(entry.cbzPath)
           setPdfCbzEntry(options.cache, cacheKey, {
@@ -850,7 +831,6 @@ async function runPdf2CbzRepairMode(options: {
             transformStatus: 'generated',
             pageCount: validation.pageCount,
             imageCount: validation.imageCount,
-            conversionMode: entry.conversionMode ?? 'extracted',
             validationWarnings: [],
             cbzMtimeMs: cbzStats?.mtimeMs ?? entry.cbzMtimeMs,
             cbzSize: cbzStats?.size ?? entry.cbzSize,
@@ -884,6 +864,8 @@ async function runPdf2CbzRepairMode(options: {
       console.log(`${actionLabel}: ${sourcePdfPath} -> ${entry.cbzPath}; ${summary}`)
       const result = await convertPdfToCbz(sourcePdfPath, {
         cbzPath: entry.cbzPath,
+        expectedPdfSha256: entry.pdfSha256,
+        expectedCbzSha256: entry.cbzSha256,
         keepTemp: options.keepTemp,
         renderFallback: true,
         renderImageFormat,
@@ -904,6 +886,8 @@ async function runPdf2CbzRepairMode(options: {
         cbzMtimeMs: cbzStats?.mtimeMs,
         cbzSize: cbzStats?.size,
         lastGeneratedMs: Date.now(),
+        pdfSha256: result.pdfSha256,
+        cbzSha256: result.cbzSha256,
         imageCount: result.imageCount,
         pageCount: result.pageCount,
         conversionMode: result.conversionMode,
@@ -940,13 +924,16 @@ async function runPdf2CbzRepairMode(options: {
 
 export const pdf2cbzCommandTestUtils = {
   archivePdf,
+  identifyPdf,
   buildLocalProductIdentity,
   formatValidationSummary,
   formatDryRunDetails,
   formatArchiveResultMessage,
   formatProgressTotals,
-  moveFileAcrossDevices,
+  moveFileAcrossDevices: moveExclusive,
   resolvePdfArchivePath,
+  verifiedPair,
+  resolveRepairSourcePdf,
   selectRenderImageFormat,
   shouldForceRerenderValidEntry,
 }
@@ -979,7 +966,7 @@ export function registerPdf2CbzCommand(program: Command): void {
       ])
     )
     .option('--dry-run', 'Print actions without writing CBZs or cache', false)
-    .option('--render', 'Render PDF pages to PNGs instead of extracting embedded images', false)
+    .option('--render', 'Render full PDF pages (now the default)', false)
     .option(
       '--validate',
       'Validate existing CBZs against their source PDFs without regenerating',
@@ -1028,11 +1015,7 @@ export function registerPdf2CbzCommand(program: Command): void {
         program.error('No PDF files found to process.', { exitCode: 1 })
       }
 
-      const cacheRoot = libraryMode
-        ? (library?.path ?? root)
-        : isGlobInput(resolvedInput)
-          ? root
-          : commonParentDirectory(files)
+      const cacheRoot = root
       const cacheLibraryPath = config?.libraryPath ?? cacheRoot
       const cachePath = config?.cachePath ?? options.cachePath
       const cache = await loadCache(cacheLibraryPath, cachePath)
@@ -1066,6 +1049,7 @@ export function registerPdf2CbzCommand(program: Command): void {
           cacheLibraryPath,
           cachePath,
           library,
+          out: options.out,
           selectedFiles: libraryMode ? undefined : files,
           comicInfoContext,
           transformConfig,
@@ -1137,6 +1121,7 @@ export function registerPdf2CbzCommand(program: Command): void {
         const itemStartedAt = Date.now()
         let failedTransformContext: FailedTransformContext | undefined
         try {
+          const checkSource = await guardFile(pdfPath)
           const stats = await stat(pdfPath)
           const pdfStats = { mtimeMs: stats.mtimeMs, size: stats.size }
           const pdfLibrary = libraryMode ? library : libraryForPath(config, pdfPath)
@@ -1144,31 +1129,47 @@ export function registerPdf2CbzCommand(program: Command): void {
             pdfLibrary && isPathInsideOrSame(pdfPath, pdfLibrary.path)
               ? libraryOutputPath(pdfPath, pdfLibrary.path, options.out)
               : getOutputPath(pdfPath, options.out)
-          const cacheKey = path.relative(cacheRoot, pdfPath)
+          // Keep existing relative keys. A shared cache may already use this
+          // relative path for another library or output directory.
+          const relativeKey = path.relative(cacheRoot, pdfPath)
+          const prior = getPdfCbzEntry(cache, relativeKey)
+          const cacheKey =
+            prior &&
+            (!isSamePath(prior.cbzPath, cbzPath) ||
+              (prior.pdfOriginalPath && !isSamePath(prior.pdfOriginalPath, pdfPath)))
+              ? JSON.stringify([pdfPath, cbzPath])
+              : relativeKey
           const entry = getPdfCbzEntry(cache, cacheKey)
           const cbzStats = await fileStats(cbzPath)
-          const needsRegeneration = shouldRegeneratePdfCbz(
-            entry,
-            pdfStats,
-            options.force ?? false,
-            cbzStats
-          )
+          const needsRegeneration =
+            !entry?.pdfOriginalPath ||
+            !isSamePath(entry.pdfOriginalPath, pdfPath) ||
+            !isSamePath(entry.cbzPath, cbzPath) ||
+            entry.transformStatus !== 'generated' ||
+            entry.conversionMode !== 'rendered' ||
+            shouldRegeneratePdfCbz(entry, pdfStats, options.force ?? false, cbzStats) ||
+            !(await verifiedPair(pdfPath, cbzPath, entry))
           const cbzExists = existsSync(cbzPath)
-          const humbleComicInfoFields = buildComicInfoFields(pdfPath, comicInfoContext)
+          const { fields: humbleComicInfoFields, uncertain } = await identifyPdf(
+            pdfPath,
+            comicInfoContext
+          )
           const trackLocalProduct = Boolean(
             !humbleComicInfoFields && transformConfig.trackLocalProducts
           )
           const localProduct = trackLocalProduct
             ? await buildLocalProductIdentity(pdfPath, comicInfoContext, cacheKey, pdfLibrary)
             : undefined
-          const effectiveArchivePath = resolvePdfArchivePath(
-            config,
-            pdfLibrary,
-            pdfPath,
-            Boolean(humbleComicInfoFields),
-            Boolean(localProduct),
-            transformConfig
-          )
+          const effectiveArchivePath = uncertain
+            ? undefined
+            : resolvePdfArchivePath(
+                config,
+                pdfLibrary,
+                pdfPath,
+                Boolean(humbleComicInfoFields),
+                Boolean(localProduct),
+                transformConfig
+              )
           const shouldArchiveFreshPdf =
             effectiveArchivePath &&
             entry?.archiveStatus !== 'moved' &&
@@ -1224,6 +1225,9 @@ export function registerPdf2CbzCommand(program: Command): void {
               if (archiveMode === 'after') {
                 pendingArchiveJobs.push(archiveJob)
               } else {
+                await checkSource()
+                if (!entry || !(await verifiedPair(pdfPath, cbzPath, entry)))
+                  throw new Error('Files changed before archiving.')
                 const archiveResult = await archivePdf(
                   pdfPath,
                   pdfStats,
@@ -1254,7 +1258,7 @@ export function registerPdf2CbzCommand(program: Command): void {
               noteProgress()
               return
             }
-            if (localProduct && entry) {
+            if (!options.dryRun && localProduct && entry) {
               setPdfCbzEntry(cache, cacheKey, {
                 ...entry,
                 transformStatus: 'generated',
@@ -1273,56 +1277,6 @@ export function registerPdf2CbzCommand(program: Command): void {
           if (archiveMode === 'only') {
             counts.skipped += 1
             console.log(`Skipping (archive only, needs conversion): ${pdfPath}`)
-            noteProgress()
-            return
-          }
-
-          if (cbzExists && !options.overwrite && !options.force && cbzStats) {
-            if (!claimLimitedWork()) {
-              return
-            }
-            if (options.dryRun) {
-              counts.dryRun += 1
-              console.log(`Dry run: adopt existing CBZ ${cbzPath}`)
-              noteProgress()
-              return
-            }
-            const archiveStatus = archiveMode === 'skip' || !effectiveArchivePath ? 'kept' : 'kept'
-            setPdfCbzEntry(cache, cacheKey, {
-              version: 1,
-              transformStatus: 'generated',
-              source: humbleComicInfoFields ? 'humble' : localProduct?.source,
-              libraryName: pdfLibrary?.name,
-              libraryPath: pdfLibrary?.path,
-              ...localProductCacheFields(localProduct),
-              pdfKey: cacheKey,
-              pdfOriginalPath: pdfPath,
-              pdfMtimeMs: pdfStats.mtimeMs,
-              pdfSize: pdfStats.size,
-              cbzPath,
-              cbzMtimeMs: cbzStats.mtimeMs,
-              cbzSize: cbzStats.size,
-              archiveStatus,
-              lastGeneratedMs: Date.now(),
-            })
-            counts.adopted += 1
-            await checkpointCache()
-            if (effectiveArchivePath && archiveMode !== 'skip') {
-              pendingArchiveJobs.push({
-                pdfPath,
-                pdfStats,
-                cbzPath,
-                cbzStats,
-                cacheKey,
-                targetArchivePath: effectiveArchivePath,
-                localProduct,
-              })
-            }
-            console.log(
-              `Adopted existing CBZ: ${pdfPath} -> ${cbzPath}; cbz ${formatByteSize(
-                cbzStats.size
-              )}; elapsed ${formatElapsed(Date.now() - itemStartedAt)}`
-            )
             noteProgress()
             return
           }
@@ -1358,7 +1312,9 @@ export function registerPdf2CbzCommand(program: Command): void {
             localProduct,
           })
           console.log(`Converting ${pdfPath} -> ${cbzPath}`)
+          await checkSource()
           const result = await convertPdfToCbz(pdfPath, {
+            overwrite: options.overwrite,
             cbzPath,
             keepTemp: options.keepTemp,
             renderFallback: options.render,
@@ -1368,6 +1324,9 @@ export function registerPdf2CbzCommand(program: Command): void {
           const generatedStats = await fileStats(cbzPath)
           let archiveResult: ArchiveResult = { archiveStatus: 'kept' }
           if (effectiveArchivePath && archiveMode === 'inline') {
+            await checkSource()
+            if (!(await verifiedPair(pdfPath, cbzPath, result)))
+              throw new Error('Files changed before archiving.')
             archiveResult = await archivePdf(pdfPath, pdfStats, effectiveArchivePath)
             if (
               archiveResult.archiveStatus === 'moved' ||
@@ -1408,6 +1367,8 @@ export function registerPdf2CbzCommand(program: Command): void {
             archiveStatus: archiveResult.archiveStatus,
             archiveConflictReason: archiveResult.archiveConflictReason,
             lastGeneratedMs: Date.now(),
+            pdfSha256: result.pdfSha256,
+            cbzSha256: result.cbzSha256,
             imageCount: result.imageCount,
             pageCount: result.pageCount,
             conversionMode: result.conversionMode,
@@ -1467,94 +1428,18 @@ export function registerPdf2CbzCommand(program: Command): void {
         }
       })
 
-      if (
-        libraryMode &&
-        library &&
-        config &&
-        archiveMode !== 'skip' &&
-        !options.force &&
-        !options.overwrite
-      ) {
-        const activePdfKeys = new Set(files.map((file) => path.resolve(file).toLowerCase()))
-        const cbzFiles = await collectCbzFiles(library.path)
-        for (const cbzPath of cbzFiles) {
-          if (limitReached) {
-            break
-          }
-          const pdfPath = path.join(path.dirname(cbzPath), `${path.basename(cbzPath, '.cbz')}.pdf`)
-          if (activePdfKeys.has(path.resolve(pdfPath).toLowerCase())) {
-            continue
-          }
-          const cacheKey = path.relative(cacheRoot, pdfPath)
-          const existingEntry = getPdfCbzEntry(cache, cacheKey)
-          if (existingEntry?.archiveStatus === 'moved') {
-            continue
-          }
-          const humbleComicInfoFields = buildComicInfoFields(pdfPath, comicInfoContext)
-          const archivePath = resolvePdfArchivePath(
-            config,
-            library,
-            pdfPath,
-            Boolean(humbleComicInfoFields),
-            transformConfig.trackLocalProducts,
-            transformConfig
-          )
-          if (!archivePath) {
-            continue
-          }
-          const archivedPdfStats = await fileStats(archivePath)
-          const cbzStats = await fileStats(cbzPath)
-          if (!archivedPdfStats || !cbzStats) {
-            continue
-          }
-          const localProduct =
-            !humbleComicInfoFields && transformConfig.trackLocalProducts
-              ? await buildLocalProductIdentity(
-                  pdfPath,
-                  comicInfoContext,
-                  cacheKey,
-                  library,
-                  archivePath
-                )
-              : undefined
-          if (options.dryRun) {
-            if (!claimLimitedWork()) {
-              break
-            }
-            counts.dryRun += 1
-            console.log(`Dry run: adopt archived source PDF ${archivePath} -> ${cbzPath}`)
-            continue
-          }
-          if (!claimLimitedWork()) {
-            break
-          }
-          setPdfCbzEntry(cache, cacheKey, {
-            version: 1,
-            transformStatus: 'generated',
-            source: humbleComicInfoFields ? 'humble' : localProduct?.source,
-            libraryName: library.name,
-            libraryPath: library.path,
-            ...localProductCacheFields(localProduct),
-            pdfKey: cacheKey,
-            pdfOriginalPath: pdfPath,
-            pdfMtimeMs: archivedPdfStats.mtimeMs,
-            pdfSize: archivedPdfStats.size,
-            cbzPath,
-            cbzMtimeMs: cbzStats.mtimeMs,
-            cbzSize: cbzStats.size,
-            archivePdfPath: archivePath,
-            archiveStatus: 'moved',
-            lastGeneratedMs: Date.now(),
-          })
-          counts.adopted += 1
-          await checkpointCache()
-          console.log(`Adopted archived PDF: ${archivePath}; cbz ${formatByteSize(cbzStats.size)}`)
-        }
-      }
-
       if (!options.dryRun && pendingArchiveJobs.length > 0) {
         console.log(`Archiving ${pendingArchiveJobs.length} source PDFs after conversion.`)
         await runWithConcurrency(pendingArchiveJobs, Math.min(concurrency, 2), async (job) => {
+          const current = getPdfCbzEntry(cache, job.cacheKey)
+          if (
+            !current ||
+            !(await verifiedPair(job.pdfPath, job.cbzPath, current).catch(() => false))
+          ) {
+            counts.failed++
+            console.error(`Skipping archive: cannot verify ${job.pdfPath} and ${job.cbzPath}`)
+            return
+          }
           const archiveResult = await archivePdf(job.pdfPath, job.pdfStats, job.targetArchivePath)
           if (
             archiveResult.archiveStatus === 'moved' ||
