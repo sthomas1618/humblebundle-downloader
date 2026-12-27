@@ -59,6 +59,10 @@ purchases, and updates `.cache.json` so future downloads only fetch missing or
 updated content. Audit and download also update a URL-free metadata snapshot for
 future organization and validation workflows.
 
+Session cookies are sent only to `https://www.humblebundle.com`. Audit checks
+each redirect before sending headers. Netscape exports may include `#HttpOnly_`
+rows. Cookie files without usable Humble cookies are rejected.
+
 If your Humble library is split across multiple local folders, create a shared
 config under your media root:
 
@@ -245,7 +249,7 @@ bun run hbd organize --flat --apply
 Flat organize infers publishers from bundle titles such as `by O'Reilly` or
 `by Image Comics`; products with no inferred publisher are placed under
 `humble`. Repeated products across bundles are collapsed, while different file
-formats for the same product are kept. When applied from a config-backed run,
+formats for the same product are kept. When `--flat --apply` runs without a purchase filter,
 the config is marked with top-level `layout: "flat"` so future downloads use the
 same structure and skip already satisfied duplicate products. Config-backed flat
 libraries default conflict handling to `prefer-known-md5-then-largest`, and
@@ -254,6 +258,16 @@ libraries default conflict handling to `prefer-known-md5-then-largest`, and
 absent. Override a single run with `--resolve-conflicts report`,
 `prefer-flat`, `prefer-largest`, `prefer-md5-match`, `prefer-known-md5`, or
 `prefer-known-md5-then-largest`.
+
+Organization verifies file contents before removing duplicates. Equal-size files
+with different contents remain conflicts when a size comparison cannot pick a
+winner. Use `--conflict-dir <path>` to preserve the losing file, including an
+existing destination that will be replaced. A replacement needs temporary disk
+space for a verified copy. An occupied quarantine path stops that replacement.
+
+With `organize --keys <key...>`, only selected orders are planned. Files that
+might belong to excluded orders are reported as ambiguous. Library-wide
+leftover and empty-folder scans are skipped, and the global layout is unchanged.
 
 Build or refresh local enriched metadata before flat organization:
 
@@ -285,6 +299,12 @@ actually remove empty folders:
 ```powershell
 bun run hbd cleanup --apply --report-path ".hbd/cleanup-report.json"
 ```
+
+Optional `--dedupe` checks file contents against the retained folder before
+removing individual duplicates. `--legacy-folders` reports conflicting moves
+when multiple sources target the same path. Preview either mode before adding
+`--apply`. Explicit `--resolve-conflicts prefer-canonical` can discard different
+legacy content in favor of the canonical file.
 
 ## Notes
 

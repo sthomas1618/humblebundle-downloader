@@ -1,5 +1,6 @@
-import { mkdir, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { guardFile, moveExclusive, sameFileContent } from '../utils/safe-files'
 
 import type { AppConfig, ScanLibraryConfig } from '../config'
 import { selectRoutedDownloadCandidates } from '../download/downloader'
@@ -399,6 +400,63 @@ function buildManifestKey(files: FileSnapshot[]): string {
     .join('\n')
 }
 
+async function collectFiles(directoryPath: string): Promise<FileSnapshot[]> {
+  const files: FileSnapshot[] = []
+
+  async function visit(currentDirectory: string): Promise<void> {
+    const directoryEntries = await readdir(currentDirectory, { withFileTypes: true })
+    for (const entry of directoryEntries) {
+      const entryPath = path.join(currentDirectory, entry.name)
+      if (entry.isDirectory()) {
+        await visit(entryPath)
+        continue
+      }
+      if (!entry.isFile()) {
+        throw new Error(`Cannot verify non-regular entry: ${entryPath}`)
+      }
+      const fileStats = await stat(entryPath)
+      files.push({
+        path: entryPath,
+        name: entry.name,
+        size: fileStats.size,
+      })
+    }
+  }
+
+  const directoryStats = await lstat(directoryPath)
+  if (!directoryStats.isDirectory()) throw new Error(`Expected directory: ${directoryPath}`)
+  await visit(directoryPath)
+  return files
+}
+
+async function verifyDirectory(action: CleanupAction): Promise<Array<() => Promise<void>>> {
+  if (!action.duplicateOf) throw new Error('Missing retained directory.')
+  const files = await collectFiles(action.directoryPath)
+  if (files.length === 0 || files.length !== action.fileCount)
+    throw new Error('Directory contents changed.')
+  const retained = await collectFiles(action.duplicateOf)
+  const removals = []
+  for (const file of files) {
+    let found = false
+    for (const candidate of retained) {
+      if (fileKey(candidate) !== fileKey(file)) continue
+      const checkSource = await guardFile(file.path)
+      const checkKeeper = await guardFile(candidate.path)
+      if (await sameFileContent(file.path, candidate.path)) {
+        removals.push(async function removeVerifiedFile() {
+          await checkKeeper()
+          await checkSource()
+          await rm(file.path)
+        })
+        found = true
+        break
+      }
+    }
+    if (!found) throw new Error(`No identical retained copy for ${file.path}`)
+  }
+  return removals
+}
+
 async function collectTopLevelDirectories(
   rootPath: string,
   onProgress?: (message: string) => void
@@ -413,45 +471,18 @@ async function collectTopLevelDirectories(
 
   const snapshots: TopLevelDirectorySnapshot[] = []
 
-  async function collectFiles(directoryPath: string): Promise<FileSnapshot[]> {
-    const files: FileSnapshot[] = []
-
-    async function visit(currentDirectory: string): Promise<void> {
-      let directoryEntries
-      try {
-        directoryEntries = await readdir(currentDirectory, { withFileTypes: true })
-      } catch {
-        return
-      }
-
-      for (const entry of directoryEntries) {
-        const entryPath = path.join(currentDirectory, entry.name)
-        if (entry.isDirectory()) {
-          await visit(entryPath)
-          continue
-        }
-        if (!entry.isFile()) {
-          continue
-        }
-        const fileStats = await stat(entryPath)
-        files.push({
-          path: entryPath,
-          name: entry.name,
-          size: fileStats.size,
-        })
-      }
-    }
-
-    await visit(directoryPath)
-    return files
-  }
-
   for (const entry of entries) {
     if (!entry.isDirectory()) {
       continue
     }
     const directoryPath = path.join(rootPath, entry.name)
-    const files = await collectFiles(directoryPath)
+    let files
+    try {
+      files = await collectFiles(directoryPath)
+    } catch (error) {
+      onProgress?.(`Skipping incomplete scan of ${directoryPath}: ${String(error)}`)
+      continue
+    }
     snapshots.push({
       rootPath,
       directoryPath,
@@ -776,20 +807,23 @@ async function planLegacyFolderActions(
         } else {
           try {
             const destinationStats = await stat(destinationPath)
-            if (destinationStats.size === file.size) {
+            if (
+              destinationStats.size === file.size &&
+              (await sameFileContent(file.path, destinationPath))
+            ) {
               action.status = 'would-remove'
               action.duplicateOf = destinationPath
               action.classification = 'covered-by-canonical-file'
-              action.reason = 'Canonical destination already exists with the same file size.'
+              action.reason = 'Canonical destination contains identical content.'
             } else if (resolveConflicts === 'prefer-canonical') {
               action.status = 'would-remove'
               action.duplicateOf = destinationPath
               action.classification = 'conflict-prefer-canonical'
               action.reason =
-                'Canonical destination exists with a different file size; prefer-canonical keeps it and removes the legacy file.'
+                'Canonical destination has different content; prefer-canonical keeps it and removes the legacy file.'
             } else {
               action.status = 'conflict'
-              action.reason = 'Canonical destination exists with a different file size.'
+              action.reason = 'Canonical destination has different content.'
             }
           } catch (error) {
             if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') {
@@ -804,6 +838,18 @@ async function planLegacyFolderActions(
     }
   }
 
+  const destinations = new Map<string, CleanupAction>()
+  for (const action of actions) {
+    if (!action.destinationPath || action.status !== 'would-move') continue
+    const key = samePathKey(action.destinationPath)
+    const earlier = destinations.get(key)
+    if (earlier) {
+      earlier.status = action.status = 'conflict'
+      earlier.reason = action.reason = 'Multiple legacy files target the same destination.'
+    } else {
+      destinations.set(key, action)
+    }
+  }
   return actions
 }
 
@@ -828,8 +874,7 @@ async function applyCleanupActions(
       continue
     }
     try {
-      await mkdir(path.dirname(action.destinationPath), { recursive: true })
-      await rename(action.sourcePath, action.destinationPath)
+      await moveExclusive(action.sourcePath, action.destinationPath)
       action.status = 'moved'
     } catch (error) {
       action.status = 'conflict'
@@ -850,9 +895,25 @@ async function applyCleanupActions(
           action.reason = 'Remove action is missing a source path.'
           continue
         }
+        const retained = action.duplicateOf && (await lstat(action.duplicateOf))
+        if (
+          !action.duplicateOf ||
+          !retained ||
+          !retained.isFile() ||
+          (action.classification !== 'conflict-prefer-canonical' &&
+            !(await sameFileContent(action.sourcePath, action.duplicateOf)))
+        ) {
+          throw new Error('Canonical copy missing or changed.')
+        }
         await rm(action.sourcePath, { force: false })
       } else if (action.kind === 'duplicate-directory') {
-        await rm(action.directoryPath, { recursive: true, force: false })
+        const verifiedRemovals = await verifyDirectory(action)
+        // Only unlink verified files. Concurrent additions must survive cleanup.
+        for (const removeVerifiedFile of verifiedRemovals) await removeVerifiedFile()
+        const directories = await collectDirectories(action.directoryPath)
+        for (const directory of directories.sort((a, b) => b.depth - a.depth)) {
+          await rmdir(directory.directoryPath)
+        }
       } else if (await isDirectoryEmpty(action.directoryPath)) {
         await rmdir(action.directoryPath)
       } else {
@@ -910,7 +971,16 @@ export async function cleanupEmptyDirectories({
   }
 
   if (dedupe) {
-    actions.push(...(await planDuplicateDirectoryActions(config, roots, onProgress)))
+    for (const action of await planDuplicateDirectoryActions(config, roots, onProgress)) {
+      try {
+        await verifyDirectory(action)
+        action.reason = 'All files have identical retained copies.'
+      } catch (error) {
+        action.status = 'conflict'
+        action.reason = error instanceof Error ? error.message : String(error)
+      }
+      actions.push(action)
+    }
   }
 
   if (legacyFolders) {

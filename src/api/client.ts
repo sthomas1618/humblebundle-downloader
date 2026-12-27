@@ -63,11 +63,12 @@ export type ApiClient = {
   signTroveDownload: (machineName: string, filename: string) => Promise<TroveSignResponse>
 }
 
-function buildHeaders(session: Session, initHeaders?: HeadersInit): HeadersInit {
+export function sessionHeaders(url: string, session: Session, initHeaders?: HeadersInit): Headers {
   const headers = new Headers(initHeaders)
   headers.set('User-Agent', 'humblebundle-downloader-ts')
 
-  if (session.cookieHeader) {
+  headers.delete('cookie')
+  if (session.cookieHeader && new URL(url).origin === BASE_URL) {
     headers.set('cookie', session.cookieHeader)
   }
 
@@ -82,7 +83,8 @@ export function createClient(session: Session): ApiClient {
   async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     const response = await fetch(url, {
       ...init,
-      headers: buildHeaders(session, init?.headers),
+      headers: sessionHeaders(url, session, init?.headers),
+      redirect: 'error',
     })
 
     if (!response.ok) {
@@ -95,7 +97,8 @@ export function createClient(session: Session): ApiClient {
   async function fetchText(url: string, init?: RequestInit): Promise<string> {
     const response = await fetch(url, {
       ...init,
-      headers: buildHeaders(session, init?.headers),
+      headers: sessionHeaders(url, session, init?.headers),
+      redirect: 'error',
     })
 
     if (!response.ok) {
