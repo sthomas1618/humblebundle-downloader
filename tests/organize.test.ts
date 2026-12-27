@@ -1,6 +1,7 @@
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
+import { unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -232,6 +233,34 @@ async function setupKnownMd5FlatConflict({
     destinationPath,
     sourceContents,
     destinationContents,
+  }
+}
+
+async function withConflict(
+  check: (
+    fixture: Awaited<ReturnType<typeof setupKnownMd5FlatConflict>>,
+    config: ReturnType<typeof resolveConfig>
+  ) => Promise<void>
+) {
+  const temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'hbd-organize-safe-'))
+  try {
+    const fixture = await setupKnownMd5FlatConflict({ temporaryDirectory, libraryLayout: 'flat' })
+    const books = path.join(temporaryDirectory, 'Books')
+    const configFile = JSON.parse(await readFile(fixture.configPath, 'utf8'))
+    configFile.libraries.books = { path: books }
+    await writeConfig(fixture.configPath, configFile)
+    const config = resolveConfig({
+      configPath: fixture.configPath,
+      metadataPath: fixture.metadataPath,
+      defaultLibrary: 'comics',
+      libraries: {
+        comics: { path: fixture.comicsPath, layout: 'flat', extInclude: ['cbz'] },
+        books: { path: books },
+      },
+    })
+    await check(fixture, config)
+  } finally {
+    await rm(temporaryDirectory, { recursive: true, force: true })
   }
 }
 
@@ -5000,6 +5029,162 @@ describe('organizeLibrary', () => {
       await rm(temporaryDirectory, { recursive: true, force: true })
     }
   })
+
+  for (const mode of ['report', 'prefer-largest'] as const) {
+    it(`preserves equal-sized different files with ${mode}`, () =>
+      withConflict(async (fixture, config) => {
+        const different = 'x'.repeat(fixture.sourceContents.length)
+        await writeFile(fixture.destinationPath, different)
+        const report = await organizeLibrary({ config, apply: true, resolveConflicts: mode })
+        expect(report.conflicts).toBeGreaterThan(0)
+        expect(await readFile(fixture.sourcePath, 'utf8')).toBe(fixture.sourceContents)
+        expect(await readFile(fixture.destinationPath, 'utf8')).toBe(different)
+      }))
+  }
+
+  it('rechecks duplicate contents before removing the source', () =>
+    withConflict(async (fixture, config) => {
+      await writeFile(fixture.destinationPath, fixture.sourceContents)
+      const different = 'x'.repeat(fixture.sourceContents.length)
+      const report = await organizeLibrary({
+        config,
+        apply: true,
+        onProgress(message) {
+          if (message.startsWith('Removing duplicate'))
+            writeFileSync(fixture.destinationPath, different)
+        },
+      })
+      expect(report.conflicts).toBeGreaterThan(0)
+      expect(await readFile(fixture.sourcePath, 'utf8')).toBe(fixture.sourceContents)
+      expect(await readFile(fixture.destinationPath, 'utf8')).toBe(different)
+    }))
+
+  it('keeps the incumbent when the winning source disappears', () =>
+    withConflict(async (fixture, config) => {
+      const report = await organizeLibrary({
+        config,
+        apply: true,
+        onProgress(message) {
+          if (message.startsWith('Resolving conflict')) unlinkSync(fixture.sourcePath)
+        },
+      })
+      expect(report.conflicts).toBeGreaterThan(0)
+      expect(await readFile(fixture.destinationPath, 'utf8')).toBe(fixture.destinationContents)
+    }))
+
+  for (const occupied of [false, true]) {
+    it(occupied ? 'refuses an occupied quarantine path' : 'quarantines a losing destination', () =>
+      withConflict(async (fixture, config) => {
+        const conflictDirectory = path.join(path.dirname(fixture.comicsPath), 'conflicts')
+        const backup = path.join(
+          conflictDirectory,
+          'comics',
+          path.relative(fixture.comicsPath, fixture.destinationPath)
+        )
+        if (occupied) {
+          await mkdir(path.dirname(backup), { recursive: true })
+          await writeFile(backup, 'unrelated')
+        }
+        const report = await organizeLibrary({
+          config,
+          apply: true,
+          conflictDir: conflictDirectory,
+        })
+        if (occupied) {
+          expect(report.conflicts).toBeGreaterThan(0)
+          expect(await readFile(backup, 'utf8')).toBe('unrelated')
+          expect(await readFile(fixture.sourcePath, 'utf8')).toBe(fixture.sourceContents)
+          expect(await readFile(fixture.destinationPath, 'utf8')).toBe(fixture.destinationContents)
+        } else {
+          expect(report.quarantinedConflict).toBe(1)
+          expect(await readFile(backup, 'utf8')).toBe(fixture.destinationContents)
+          expect(await readFile(fixture.destinationPath, 'utf8')).toBe(fixture.sourceContents)
+        }
+      })
+    )
+  }
+
+  it('preserves mixed layouts when apply was not a global migration', () =>
+    withConflict(async (fixture, config) => {
+      const before = await readFile(fixture.configPath, 'utf8')
+      await organizeLibrary({ config, apply: true })
+      expect(await readFile(fixture.configPath, 'utf8')).toBe(before)
+    }))
+
+  it('leaves excluded orders untouched during scoped flat preview and apply', () =>
+    withConflict(async (fixture, config) => {
+      const bundleTitle = 'Humble Comics Bundle: Other by Image Comics'
+      const productTitle = 'Other Vol. 1'
+      const other = path.join(
+        buildProductFolder(fixture.comicsPath, bundleTitle, productTitle),
+        'other.cbz'
+      )
+      const metadata = JSON.parse(await readFile(fixture.metadataPath, 'utf8'))
+      metadata.orders['order-2'] = {
+        orderId: 'order-2',
+        bundleTitle,
+        products: [
+          {
+            productTitle,
+            downloads: [
+              {
+                filename: 'other.cbz',
+                extension: 'cbz',
+                platform: 'ebook',
+                cacheKey: 'order-2:other.cbz',
+              },
+            ],
+          },
+        ],
+      }
+      await writeMetadata(fixture.metadataPath, metadata.orders)
+      await mkdir(path.dirname(other), { recursive: true })
+      await writeFile(other, 'excluded')
+      await rm(fixture.destinationPath)
+      const before = await readFile(fixture.configPath, 'utf8')
+      for (const apply of [false, true]) {
+        const report = await organizeLibrary({
+          config: { ...config, purchaseKeys: ['order-1'] },
+          apply,
+          flat: true,
+        })
+        expect(report.ordersProcessed).toBe(1)
+        expect(report.actions.some((action) => action.sourcePath === other)).toBe(false)
+        expect(await readFile(other, 'utf8')).toBe('excluded')
+        expect(await readFile(fixture.configPath, 'utf8')).toBe(before)
+      }
+      expect(await readFile(fixture.destinationPath, 'utf8')).toBe(fixture.sourceContents)
+    }))
+
+  it('protects filenames shared with an excluded purchase', () =>
+    withConflict(async (fixture, config) => {
+      await rm(fixture.destinationPath)
+      const report = await organizeLibrary({
+        config: { ...config, purchaseKeys: ['order-1'] },
+        apply: true,
+        flat: true,
+      })
+      expect(report.ambiguous).toBeGreaterThan(0)
+      expect(await readFile(fixture.sourcePath, 'utf8')).toBe(fixture.sourceContents)
+      expect(await pathExists(fixture.destinationPath)).toBe(false)
+    }))
+
+  it('refuses a changed same-size winner after planning a size-based conflict', () =>
+    withConflict(async (fixture, config) => {
+      const replacement = 'x'.repeat(fixture.destinationContents.length)
+      const report = await organizeLibrary({
+        config,
+        apply: true,
+        resolveConflicts: 'prefer-largest',
+        onProgress(message) {
+          if (message.startsWith('Resolving conflict'))
+            writeFileSync(fixture.destinationPath, replacement)
+        },
+      })
+      expect(report.conflicts).toBeGreaterThan(0)
+      expect(await readFile(fixture.sourcePath, 'utf8')).toBe(fixture.sourceContents)
+      expect(await readFile(fixture.destinationPath, 'utf8')).toBe(replacement)
+    }))
 
   it('uses known-md5 then largest as the implicit conflict mode for config-backed flat libraries', async () => {
     const temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'hbd-organize-'))

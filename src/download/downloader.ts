@@ -3,7 +3,7 @@ import { access, copyFile, mkdir, readFile, readdir, rename, rm, writeFile } fro
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 
-import type { ApiClient } from '../api/client'
+import { sessionHeaders, type ApiClient } from '../api/client'
 import type { AppConfig, ScanLibraryConfig } from '../config'
 import { buildFilenameAliases } from '../utils/filename'
 import {
@@ -2141,17 +2141,22 @@ async function fileExists(filePath: string): Promise<boolean> {
 }
 
 async function fetchLastModified(client: ApiClient, url: string): Promise<string | undefined> {
-  const headers = new Headers()
-  headers.set('User-Agent', 'humblebundle-downloader-ts')
-  if (client.session.cookieHeader) {
-    headers.set('cookie', client.session.cookieHeader)
+  // Rebuild the headers at each redirect so signed file hosts never receive the session.
+  let current = url
+  for (let redirects = 0; redirects <= 10; redirects++) {
+    const response = await fetch(current, {
+      method: 'HEAD',
+      headers: sessionHeaders(current, client.session),
+      redirect: 'manual',
+    })
+    const location = response.headers.get('location')
+    if (location && [301, 302, 303, 307, 308].includes(response.status)) {
+      current = new URL(location, current).href
+      continue
+    }
+    return response.ok ? (response.headers.get('last-modified') ?? undefined) : undefined
   }
-
-  const response = await fetch(url, { method: 'HEAD', headers })
-  if (!response.ok) {
-    return undefined
-  }
-  return response.headers.get('last-modified') ?? undefined
+  return undefined
 }
 
 async function auditCacheEntry(
