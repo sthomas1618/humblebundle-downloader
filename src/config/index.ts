@@ -737,10 +737,12 @@ export async function loadConfigFromSources(options: {
   return resolvedConfigPath ? loadConfigFile(resolvedConfigPath) : undefined
 }
 
-export function definedConfigOverrides(overrides: ConfigOverrides): ConfigOverrides {
+export function definedConfigOverrides<T extends ConfigOverrides | Partial<TransformConfig>>(
+  overrides: T
+): Partial<T> {
   return Object.fromEntries(
     Object.entries(overrides).filter(([, value]) => value !== undefined)
-  ) as ConfigOverrides
+  ) as Partial<T>
 }
 
 function formatConfigPathForWrite(inputPath: string, mediaRoot: string): string {

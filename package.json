@@ -15,6 +15,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit --skipLibCheck",
     "cli": "bun src/cli/index.ts",
     "hbd": "bun src/cli/index.ts",
     "lint": "ESLINT_USE_FLAT_CONFIG=false bunx eslint .",

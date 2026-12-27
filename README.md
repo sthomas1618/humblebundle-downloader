@@ -375,6 +375,10 @@ src/
 
 ### Types
 
+Run `bun run typecheck` to check `src/**/*.ts` in strict mode without emitting files.
+CI runs the same command. It skips declaration-file checks because the Bun and Node
+type declarations conflict. Run `bun test` separately for the test suite.
+
 | Type              | Location                     | Purpose                                           |
 | ----------------- | ---------------------------- | ------------------------------------------------- |
 | `AppConfig`       | `src/config/index.ts`        | Normalized app configuration used across modules. |

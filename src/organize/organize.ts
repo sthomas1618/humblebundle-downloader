@@ -1080,9 +1080,12 @@ function shouldReserveFlatPlannedFile(action: OrganizeAction): boolean {
 
 async function findExistingFlatSeriesFolder(
   libraryPath: string,
-  publisherFolder: string,
+  publisherFolder: string | undefined,
   productTitle: string
 ): Promise<string | undefined> {
+  if (!publisherFolder) {
+    return undefined
+  }
   const publisherPath = path.join(libraryPath, publisherFolder)
   const seriesKey = normalizeFlatPublisherKey(inferSeriesFolder(productTitle))
   try {

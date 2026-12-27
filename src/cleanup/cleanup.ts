@@ -131,7 +131,6 @@ function libraryForRoot(config: AppConfig, rootPath: string): ScanLibraryConfig 
     config.scanLibraries.find((library) => isSamePath(library.path, rootPath)) ?? {
       name: 'library',
       path: rootPath,
-      scanPaths: [rootPath],
       formatPriority: config.formatPriority,
       platformInclude: config.platformInclude,
       extInclude: config.extInclude,
