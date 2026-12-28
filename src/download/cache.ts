@@ -8,6 +8,11 @@ export type CacheEntry = {
 }
 
 export type PdfCbzCacheEntry = {
+  reconciliation?: {
+    kind: 'native' | 'legacy-rendered' | 'legacy-extracted' | 'staged-render'
+    observedPdfSha256?: string
+    observedCbzSha256: string
+  }
   version?: 1
   transformStatus?: 'generated' | 'failed'
   source?: 'humble' | 'local'
@@ -212,7 +217,10 @@ export function findPdfCbzEntryByCbzPath(
   cache: CacheData,
   cbzPath: string
 ): PdfCbzCacheEntry | undefined {
-  return getPdfCbzEntries(cache).find(([, entry]) => sameResolvedPath(entry.cbzPath, cbzPath))?.[1]
+  const entry = getPdfCbzEntries(cache).find(([, item]) =>
+    sameResolvedPath(item.cbzPath, cbzPath)
+  )?.[1]
+  return entry?.reconciliation?.kind === 'native' ? undefined : entry
 }
 
 export function isPdfCbzTransformForSource(

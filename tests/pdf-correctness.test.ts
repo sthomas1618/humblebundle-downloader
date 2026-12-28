@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile, mkdir, readdir, rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -9,10 +9,17 @@ import {
   registerPdf2CbzCommand,
   pdf2cbzCommandTestUtils as utils,
 } from '../src/cli/commands/pdf2cbz'
-import { getPdfCbzEntries, loadCache, saveCache } from '../src/download/cache'
+import {
+  getPdfCbzEntries,
+  loadCache,
+  saveCache,
+  findPdfCbzEntryByCbzPath,
+} from '../src/download/cache'
 import { createCbz, inspectCbzImageSet } from '../src/tools/pdf2cbz-helpers'
-import { fileDigest } from '../src/utils/safe-files'
+import { fileDigest, guardFile } from '../src/utils/safe-files'
 import { verifyLegacy } from '../src/tools/verify-legacy'
+import { reconcileLegacy } from '../src/tools/reconcile-legacy'
+import { loadMetadata } from '../src/download/metadata'
 
 function stream(data: string, attributes = '') {
   return `<< ${attributes} /Length ${data.length} >>\nstream\n${data}\nendstream`
@@ -183,6 +190,25 @@ describe('PDF conversion safety', () => {
     expect(result.report.counts.native).toBe(1)
     expect(result.report.rows[1].cbz?.images).toBe(1)
     expect(await scan()).toMatchObject({ scanned: 0 })
+    const cache = {
+      transforms: {
+        pdf: { cbz: { version: 1, entries: { missing: candidates[0].entry, native: entry } } },
+      },
+    }
+    const cachePath = path.join(root, 'test-cache.json')
+    await saveCache(root, cache, cachePath)
+    const counts = await reconcileLegacy({
+      library: root,
+      cachePath,
+      cache,
+      checkCache: await guardFile(cachePath),
+      candidates,
+      metadata,
+      audit: file,
+      apply: true,
+    })
+    expect(counts).toMatchObject({ held: 1, native: 1 })
+    expect(findPdfCbzEntryByCbzPath(await loadCache(root, cachePath), cbz)).toBeUndefined()
     const bytes = await readFile(cbz)
     const central = bytes.indexOf(Buffer.from('504b0102', 'hex'))
     expect(central).toBeGreaterThan(0)
@@ -197,6 +223,144 @@ describe('PDF conversion safety', () => {
   })
 
   const poppler = it.skipIf(!Bun.which('pdfinfo') || !Bun.which('pdftoppm'))
+  async function metadataFor(source: string) {
+    const download = {
+      filename: path.basename(source),
+      extension: path.extname(source).slice(1),
+      md5: await fileDigest(source, 'md5'),
+    }
+    await writeFile(
+      path.join(root, '.metadata.json'),
+      JSON.stringify({ version: 1, orders: { one: { products: [{ downloads: [download] }] } } })
+    )
+  }
+
+  poppler(
+    'reconciles legacy evidence without trusting hashes and protects native outputs even with overwrite',
+    async () => {
+      await run(pdf)
+      const cache = await loadCache(root)
+      const [[, entry]] = getPdfCbzEntries(cache)
+      delete entry.pdfSha256
+      delete entry.cbzSha256
+      entry.conversionMode = 'extracted'
+      await saveCache(root, cache)
+      await metadataFor(pdf)
+      const audit = path.join(root, 'audit.json')
+      const verify = ['--library-path', root, '--verify-legacy', '--report-path', audit]
+      const reconcile = ['--library-path', root, '--reconcile-legacy', audit]
+      await run(...verify)
+      await run(...reconcile)
+      expect(await loadCache(root)).toEqual(cache)
+      await run(...reconcile, '--apply')
+      const legacy = findPdfCbzEntryByCbzPath(await loadCache(root), cbz)
+      expect(legacy?.reconciliation?.kind).toBe('legacy-extracted')
+      expect(legacy?.cbzSha256).toBeUndefined()
+      await run(...reconcile, '--apply')
+      const files = await readdir(root)
+      expect(files.filter((f) => f.endsWith('.bak'))).toHaveLength(1)
+      await metadataFor(cbz)
+      await run(...reconcile, '--apply')
+      expect(findPdfCbzEntryByCbzPath(await loadCache(root), cbz)?.reconciliation?.kind).toBe(
+        'legacy-extracted'
+      )
+      await run(...verify)
+      await run(...reconcile, '--apply')
+      const updated = await loadCache(root)
+      expect(getPdfCbzEntries(updated)[0][1].reconciliation?.kind).toBe('native')
+      expect(findPdfCbzEntryByCbzPath(updated, cbz)).toBeUndefined()
+      const original = await readFile(cbz)
+      await writeFile(pdf, comic(true))
+      await run(pdf, '--overwrite', '--force')
+      expect(await readFile(cbz)).toEqual(original)
+      expect(await loadCache(root)).toEqual(updated)
+    },
+    20_000
+  )
+
+  poppler(
+    'imports only a matching staged render into a missing destination and leaves the PDF in place',
+    async () => {
+      await run(pdf)
+      const cache = await loadCache(root)
+      const [[, entry]] = getPdfCbzEntries(cache)
+      const staged = path.join(root, 'staged.cbz')
+      await rename(cbz, staged)
+      const original = await readFile(staged)
+      const manifest = path.join(root, 'results.json')
+      const result = {
+        ok: true,
+        cbzPath: staged,
+        sourceSha256: entry.pdfSha256,
+        cbzSha256: entry.cbzSha256,
+        pages: 1,
+        images: 1,
+        bytes: original.length,
+      }
+      await writeFile(manifest, JSON.stringify([result]))
+      delete entry.pdfSha256
+      delete entry.cbzSha256
+      entry.transformStatus = 'failed'
+      entry.lastError = 'old failure'
+      await saveCache(root, cache)
+      await metadataFor(pdf)
+      const audit = path.join(root, 'audit.json')
+      const verify = ['--library-path', root, '--verify-legacy', '--report-path', audit]
+      const reconcile = [
+        '--library-path',
+        root,
+        '--reconcile-legacy',
+        audit,
+        '--staged-results',
+        manifest,
+      ]
+      await run(...verify)
+      await run(...reconcile)
+      expect(await Bun.file(cbz).exists()).toBe(false)
+      await writeFile(staged, 'changed')
+      await run(...reconcile, '--apply')
+      expect(await Bun.file(cbz).exists()).toBe(false)
+      await writeFile(staged, original)
+      await writeFile(cbz, 'appeared')
+      await run(...reconcile, '--apply')
+      expect(await readFile(cbz, 'utf8')).toBe('appeared')
+      expect(await loadCache(root)).toEqual(cache)
+      await rm(cbz)
+      const simulated = await loadCache(root)
+      const candidates = getPdfCbzEntries(simulated).map(([cacheKey, entry]) => ({
+        cacheKey,
+        entry,
+        pdf,
+      }))
+      await expect(
+        reconcileLegacy({
+          library: root,
+          cachePath: path.join(root, '.cache.json'),
+          cache: simulated,
+          checkCache: async () => {
+            if (await Bun.file(cbz).exists()) throw new Error('Concurrent cache write')
+          },
+          candidates,
+          metadata: await loadMetadata(root),
+          audit,
+          recoveries: manifest,
+          apply: true,
+        })
+      ).rejects.toThrow('Concurrent cache write')
+      expect(await Bun.file(cbz).exists()).toBe(false)
+      expect(await loadCache(root)).toEqual(cache)
+      await run(...reconcile, '--apply')
+      expect(await readFile(cbz)).toEqual(original)
+      expect(await readFile(staged)).toEqual(original)
+      expect(await readFile(pdf, 'utf8')).toBe(comic())
+      const recovered = findPdfCbzEntryByCbzPath(await loadCache(root), cbz)
+      expect(recovered?.reconciliation?.kind).toBe('staged-render')
+      expect(recovered?.transformStatus).toBe('generated')
+      expect(recovered?.cbzSha256).toBeUndefined()
+      expect(recovered?.lastError).toBeUndefined()
+    },
+    20_000
+  )
   poppler(
     'reports trusted, modified and legacy pairs without changing files or promoting hashes',
     async () => {

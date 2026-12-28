@@ -7,7 +7,7 @@ import type { MetadataData } from '../download/metadata'
 import { stableRead } from '../utils/safe-files'
 import { getPdfPageCount, inspectCbzImageSet, validatePdfImageSet } from './pdf2cbz-helpers'
 
-type Candidate = { cacheKey: string; entry: PdfCbzCacheEntry; pdf?: string }
+export type Candidate = { cacheKey: string; entry: PdfCbzCacheEntry; pdf?: string }
 type Classification = 'native' | 'verified' | 'legacy' | 'modified' | 'unverifiable'
 type Evidence = {
   stamp?: number[]
@@ -41,7 +41,7 @@ type Report = {
   rows: Row[]
 }
 
-function downloadIndex(metadata: MetadataData) {
+export function downloadIndex(metadata: MetadataData) {
   const index = new Map<string, Set<string>>()
   for (const order of Object.values(metadata.orders)) {
     for (const product of order.products) {
@@ -73,11 +73,7 @@ async function inspect(file: string, type: 'pdf' | 'cbz', index: ReturnType<type
       size += chunk.length
     }
     const md5 = checksum.digest('hex')
-    const humbleMatches = [
-      ...new Set(
-        [size, '*'].flatMap((length) => [...(index.get([type, md5, length].join(':')) ?? [])])
-      ),
-    ]
+    const humbleMatches = matchingDownloads(index, type, md5, size)
     const evidence: Evidence = {
       path: file,
       size,
@@ -168,6 +164,19 @@ async function stamp(file?: string) {
   }
 }
 
+export function matchingDownloads(
+  index: ReturnType<typeof downloadIndex>,
+  type: string,
+  md5: string,
+  size: number
+) {
+  return [
+    ...new Set(
+      [size, '*'].flatMap((length) => [...(index.get([type, md5, length].join(':')) ?? [])])
+    ),
+  ]
+}
+
 async function stamps(candidate: Candidate) {
   return Promise.all([stamp(candidate.pdf), stamp(candidate.entry.cbzPath)])
 }
@@ -177,12 +186,23 @@ function checkpoint(
   metadataKey: string,
   files: Awaited<ReturnType<typeof stamps>>
 ) {
+  // An observation does not invalidate the evidence it was derived from.
+  const entry = { ...candidate.entry }
+  delete entry.reconciliation
   return createHash('sha256')
-    .update(JSON.stringify([metadataKey, candidate, files]))
+    .update(JSON.stringify([metadataKey, { ...candidate, entry }, files]))
     .digest('hex')
 }
 
-async function previousReport(file: string, library: string): Promise<Report | undefined> {
+export async function currentCheckpoint(candidate: Candidate, metadataKey: string) {
+  return checkpoint(candidate, metadataKey, await stamps(candidate))
+}
+
+export function metadataFingerprint(metadata: MetadataData) {
+  return createHash('sha256').update(JSON.stringify(metadata.orders)).digest('hex')
+}
+
+export async function previousReport(file: string, library: string): Promise<Report | undefined> {
   try {
     const stats = await lstat(file)
     if (!stats.isFile()) throw new Error('Report must be a regular file')
@@ -215,7 +235,7 @@ export async function verifyLegacy(
   const previous = await previousReport(file, library)
   const prior = new Map(previous?.rows.map((row) => [row.cacheKey, row]))
   const index = downloadIndex(metadata)
-  const metadataKey = createHash('sha256').update(JSON.stringify(metadata.orders)).digest('hex')
+  const metadataKey = metadataFingerprint(metadata)
   const report: Report = {
     kind: 'hbd-legacy-verification-v1',
     library,
