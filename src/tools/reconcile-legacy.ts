@@ -4,7 +4,7 @@ import { copyFile, link, lstat, readFile, realpath, rename, rm, writeFile } from
 import path from 'node:path'
 import type { CacheData, PdfCbzCacheEntry } from '../download/cache'
 import type { MetadataData } from '../download/metadata'
-import { fileDigest, guardFile, selectionPath } from '../utils/safe-files'
+import { fileDigest, FileChangedError, guardFile, selectionPath } from '../utils/safe-files'
 import { inspectCbzImageSet, getPdfPageCount } from './pdf2cbz-helpers'
 import {
   currentCheckpoint,
@@ -78,6 +78,26 @@ async function saveWithBackup(options: Options) {
 
 type Publication = { temporary: string; target: string; check: () => Promise<void> }
 
+export async function checkRecoveryCopy(
+  file: string,
+  expected: string,
+  guard: () => Promise<void>
+) {
+  try {
+    await guard()
+  } catch (error) {
+    // Sync providers can update ctime while the rest of a batch is prepared.
+    // Accept only a fresh, stable digest of this private copy, never a changed source.
+    if (
+      !(error instanceof FileChangedError) ||
+      error.fields.length !== 1 ||
+      error.fields[0] !== 'ctimeMs'
+    )
+      throw error
+    if ((await fileDigest(file)) !== expected) throw new Error('Staged copy changed')
+  }
+}
+
 async function recover(
   options: Options,
   candidate: Candidate,
@@ -134,14 +154,14 @@ async function recover(
   try {
     await copyFile(staged.cbzPath, temporary, constants.COPYFILE_EXCL)
     stats = await lstat(temporary)
-    if ((await fileDigest(temporary)) !== staged.cbzSha256) throw new Error('Staged copy changed')
     const guard = await guardFile(temporary)
+    if ((await fileDigest(temporary)) !== staged.cbzSha256) throw new Error('Staged copy changed')
     publications.push({
       temporary,
       target,
       check: async () => {
+        await checkRecoveryCopy(temporary, staged.cbzSha256, guard)
         await checkSource()
-        await guard()
       },
     })
   } catch (error) {
