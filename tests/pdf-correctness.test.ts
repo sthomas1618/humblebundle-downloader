@@ -151,6 +151,42 @@ describe('PDF conversion safety', () => {
     }
   })
 
+  it('uses platform path casing for reconciliation and transform lookups', async () => {
+    const lower = { cbzPath: cbz, pdfSize: 0, pdfMtimeMs: 0, lastGeneratedMs: 0 }
+    const upper = { ...lower, cbzPath: path.join(root, 'Issue.cbz') }
+    const cache = { transforms: { pdf: { cbz: { version: 1, entries: { lower, upper } } } } }
+    const metadata = {
+      version: 1 as const,
+      updatedAt: 'now',
+      orders: { one: { orderId: 'one', bundleTitle: 'Issue', updatedAt: 'now', products: [] } },
+    }
+    const audit = path.join(root, 'audit.json')
+    async function preview() {
+      const candidates = getPdfCbzEntries(cache).map(([cacheKey, entry]) => ({ cacheKey, entry }))
+      await verifyLegacy(candidates, metadata, root, audit)
+      return reconcileLegacy({
+        library: root,
+        cachePath: audit,
+        checkCache: await guardFile(audit),
+        candidates,
+        metadata,
+        cache,
+        audit,
+        apply: false,
+      })
+    }
+    const duplicate = 'Ambiguous or mismatched audit records'
+    if (process.platform === 'win32') {
+      expect(findPdfCbzEntryByCbzPath(cache, upper.cbzPath)).toBe(lower)
+      await expect(preview()).rejects.toThrow(duplicate)
+    } else {
+      expect(findPdfCbzEntryByCbzPath(cache, upper.cbzPath)).toBe(upper)
+      expect(await preview()).toMatchObject({ held: 2 })
+    }
+    upper.cbzPath = root + '/nested/../issue.cbz'
+    await expect(preview()).rejects.toThrow(duplicate)
+  })
+
   it('resumes past missing files and recognizes native downloads by content, not name', async () => {
     const image = path.join(root, 'page.jpg')
     await writeFile(image, 'page')

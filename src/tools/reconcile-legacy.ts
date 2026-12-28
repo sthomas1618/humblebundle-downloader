@@ -4,7 +4,7 @@ import { copyFile, link, lstat, readFile, realpath, rename, rm, writeFile } from
 import path from 'node:path'
 import type { CacheData, PdfCbzCacheEntry } from '../download/cache'
 import type { MetadataData } from '../download/metadata'
-import { fileDigest, guardFile } from '../utils/safe-files'
+import { fileDigest, guardFile, selectionPath } from '../utils/safe-files'
 import { inspectCbzImageSet, getPdfPageCount } from './pdf2cbz-helpers'
 import {
   currentCheckpoint,
@@ -189,7 +189,7 @@ export async function reconcileLegacy(options: Options) {
   const targets = new Set<string>()
   for (const { cacheKey, entry } of candidates) {
     const row = rows.get(cacheKey)
-    const target = path.resolve(entry.cbzPath).toLowerCase()
+    const target = selectionPath(entry.cbzPath)
     if (!row || row.cbzPath !== entry.cbzPath || targets.has(target))
       throw new Error('Ambiguous or mismatched audit records')
     targets.add(target)

@@ -5,6 +5,11 @@ import fs, { constants } from 'node:fs'
 import { copyFile, link, lstat, mkdir, rename, rm, unlink } from 'node:fs/promises'
 import path from 'node:path'
 
+export function selectionPath(file: string): string {
+  const resolved = path.resolve(file)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
 export class FileChangedError extends Error {
   constructor(
     readonly file: string,

@@ -1,5 +1,6 @@
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { selectionPath } from '../utils/safe-files'
 
 export type CacheEntry = {
   urlLastModified?: string
@@ -210,7 +211,7 @@ export function getPdfCbzEntries(cache: CacheData): Array<[string, PdfCbzCacheEn
 }
 
 function sameResolvedPath(left: string | undefined, right: string): boolean {
-  return left ? path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase() : false
+  return left ? selectionPath(left) === selectionPath(right) : false
 }
 
 export function findPdfCbzEntryByCbzPath(
