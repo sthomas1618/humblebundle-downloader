@@ -16,9 +16,9 @@ import {
   findPdfCbzEntryByCbzPath,
 } from '../src/download/cache'
 import { createCbz, inspectCbzImageSet } from '../src/tools/pdf2cbz-helpers'
-import { fileDigest, guardFile } from '../src/utils/safe-files'
+import { fileDigest, FileChangedError, guardFile } from '../src/utils/safe-files'
 import { verifyLegacy } from '../src/tools/verify-legacy'
-import { reconcileLegacy } from '../src/tools/reconcile-legacy'
+import { checkRecoveryCopy, reconcileLegacy } from '../src/tools/reconcile-legacy'
 import { loadMetadata } from '../src/download/metadata'
 
 function stream(data: string, attributes = '') {
@@ -149,6 +149,21 @@ describe('PDF conversion safety', () => {
       expect(await readFile(path.join(root, '.cache.json'), 'utf8')).toBe('{}')
       if (input === root) await writeFile(path.join(root, 'other.pdf'), comic())
     }
+  })
+
+  it('requires a fresh matching digest after a ctime-only change to a recovery copy', async () => {
+    const hash = await fileDigest(pdf)
+    async function synced() {
+      throw new FileChangedError(pdf, ['ctimeMs'])
+    }
+    await checkRecoveryCopy(pdf, hash, synced)
+    await expect(
+      checkRecoveryCopy(pdf, hash, async () => {
+        throw new FileChangedError(pdf, ['ctimeMs', 'ino'])
+      })
+    ).rejects.toThrow('ino')
+    await writeFile(pdf, comic().replace('Hello', 'World'))
+    await expect(checkRecoveryCopy(pdf, hash, synced)).rejects.toThrow('Staged copy changed')
   })
 
   it('uses platform path casing for reconciliation and transform lookups', async () => {
