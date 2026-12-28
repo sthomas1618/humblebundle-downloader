@@ -526,6 +526,37 @@ pair lacks that proof. `modified` indicates a cached size or hash mismatch;
 even for native matches. Counts alone cannot establish visual fidelity, and newly
 observed hashes never authorize repairs or archiving.
 
+### Reconcile historical CBZs
+
+Use a completed verification report from the same library, machine, cache and Humble
+metadata. Preview first. No changes are made unless you specify `--apply`.
+
+```sh
+hbd pdf2cbz --config .hbd/config.json --library comics --reconcile-legacy comics-review.json
+hbd pdf2cbz --config .hbd/config.json --library comics --reconcile-legacy comics-review.json --apply
+```
+
+Reconciliation adds an optional `reconciliation` field to existing transform entries.
+Native matches are no longer counted as generated downloads and are protected
+from conversion (including `--overwrite`) and repair when using this cache.
+Legacy extractions and renders retain their historical mode. Observed fingerprints
+are **not** trusted generation hashes. Reconciliation never archives PDFs, changes
+format preferences, or upgrades existing conversions. Rerun verification to refresh
+stale rows. Use only trusted local reports and avoid concurrent cache writers.
+
+To include recovery of failed conversions, add `--staged-results path/to/results.json`
+to both commands. The JSON array contains one object per staged render with
+`ok: true`, absolute `cbzPath` beside the manifest, `sourceSha256`, `cbzSha256`,
+`bytes`, `pages` and `images`. The source must match Humble metadata and be unique
+in the audit, with no known native alternative. The command checks hashes, ZIP
+integrity, image count and format. It copies only to a missing sibling CBZ and
+leaves the staging file intact. Review held records separately.
+
+When applying changes, the command prints the path of a backup beside the cache.
+To undo an application before further downloads, stop other writers, restore the
+backup and move only newly published CBZs back out of the library after checking
+their hashes against the manifest. The backup does not contain media.
+
 Use `--validate` to audit existing transform-cache CBZs against their source PDFs without rewriting
 archives. Use `--repair` to validate existing CBZs and regenerate only the invalid ones from the
 active or archived source PDF; repair mode uses the same JPEG/PNG selection rule,

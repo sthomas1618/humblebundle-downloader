@@ -9,6 +9,7 @@ import {
   getPdfCbzEntry,
   getPdfCbzEntries,
   loadCache,
+  resolveCachePath,
   saveCache,
   setPdfCbzEntry,
   shouldRegeneratePdfCbz,
@@ -26,6 +27,7 @@ import {
 import { loadMetadata, type MetadataData, type MetadataProduct } from '../../download/metadata'
 import { convertPdfToCbz } from '../../tools/pdf2cbz'
 import { verifyLegacy } from '../../tools/verify-legacy'
+import { reconcileLegacy } from '../../tools/reconcile-legacy'
 import {
   validateCbzAgainstPdf,
   type ComicInfoFields,
@@ -60,6 +62,9 @@ type Pdf2CbzOptions = {
   render?: boolean
   validate?: boolean
   verifyLegacy?: boolean
+  reconcileLegacy?: string
+  stagedResults?: string
+  apply?: boolean
   reportPath?: string
   repair?: boolean
   trackLocalProducts?: boolean
@@ -645,6 +650,14 @@ function selectionPath(file: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 
+function nativeTargets(cache: Awaited<ReturnType<typeof loadCache>>) {
+  return new Set(
+    getPdfCbzEntries(cache)
+      .filter(([, entry]) => entry.reconciliation?.kind === 'native')
+      .map(([, entry]) => selectionPath(entry.cbzPath))
+  )
+}
+
 function shouldIncludeRepairCandidate(
   candidate: RepairCandidate,
   library: ScanLibraryConfig | undefined,
@@ -713,7 +726,9 @@ async function runPdf2CbzRepairMode(options: {
   const selectedFileSet = options.selectedFiles
     ? new Set(options.selectedFiles.map((file) => selectionPath(file)))
     : undefined
+  const protectedTargets = nativeTargets(options.cache)
   const candidates = getPdfCbzEntries(options.cache)
+    .filter(([, entry]) => !protectedTargets.has(selectionPath(entry.cbzPath)))
     .map(([cacheKey, entry]) => ({ cacheKey, entry }))
     .filter(
       ({ entry }) =>
@@ -1006,6 +1021,12 @@ export function registerPdf2CbzCommand(program: Command): void {
       'Inspect cached PDF/CBZ pairs and resume a read-only verification report'
     )
     .option('--report-path <path>', 'JSON checkpoint for --verify-legacy')
+    .option(
+      '--reconcile-legacy <audit>',
+      'Preview provenance updates from a completed verification report'
+    )
+    .option('--staged-results <path>', 'Include validated staged recoveries in reconciliation')
+    .option('--apply', 'Persist reconciliation and publish eligible staged recoveries')
     .option('--render', 'Render full PDF pages (now the default)', false)
     .option(
       '--validate',
@@ -1030,10 +1051,19 @@ export function registerPdf2CbzCommand(program: Command): void {
     )
   command.action(
     withPreviewReads(async (input: string | undefined, options: Pdf2CbzOptions) => {
+      if ((options.apply || options.stagedResults) && !options.reconcileLegacy)
+        program.error('--apply and --staged-results require --reconcile-legacy.')
+      if (
+        options.reconcileLegacy &&
+        (options.verifyLegacy || options.limit !== undefined || (options.dryRun && options.apply))
+      )
+        program.error(
+          'Reconciliation requires a complete audit. Do not combine --apply with --dry-run.'
+        )
       if (options.reportPath && !options.verifyLegacy)
         program.error('--report-path requires --verify-legacy.')
       if (
-        options.verifyLegacy &&
+        (options.verifyLegacy || options.reconcileLegacy) &&
         (input ||
           options.repair ||
           options.validate ||
@@ -1044,7 +1074,7 @@ export function registerPdf2CbzCommand(program: Command): void {
           options.archiveMode)
       ) {
         program.error(
-          '--verify-legacy operates on a library. Omit path inputs, conversion, archive and repair options.'
+          'Verification and reconciliation operate on a library. Omit path inputs, conversion, archive and repair options.'
         )
       }
       const libraryMode = !input
@@ -1063,14 +1093,18 @@ export function registerPdf2CbzCommand(program: Command): void {
         : undefined
       const config = resolvedConfig?.config
       const library = config ? selectedLibrary(config) : undefined
-      if (options.verifyLegacy) {
-        if (!config || !library) return program.error('--verify-legacy requires a library.')
+      if (options.verifyLegacy || options.reconcileLegacy) {
+        if (!config || !library)
+          return program.error('Verification and reconciliation require a library.')
         if (
           options.limit !== undefined &&
           (!Number.isSafeInteger(options.limit) || options.limit < 1)
         )
           program.error('--limit must be a positive integer.')
-        await assertPdf2CbzDependencies({ validate: true }, program)
+        if (options.verifyLegacy || options.stagedResults)
+          await assertPdf2CbzDependencies({ validate: true }, program)
+        const cachePath = resolveCachePath(config.libraryPath, config.cachePath)
+        const checkCache = options.reconcileLegacy ? await guardFile(cachePath) : undefined
         const cache = await loadCache(config.libraryPath, config.cachePath)
         const candidates = getPdfCbzEntries(cache)
           .map(([cacheKey, entry]) => ({ cacheKey, entry }))
@@ -1087,6 +1121,25 @@ export function registerPdf2CbzCommand(program: Command): void {
           options.reportPath ?? `.hbd-verify-legacy-${path.basename(library.path)}.json`
         )
         try {
+          if (options.reconcileLegacy && checkCache) {
+            const counts = await reconcileLegacy({
+              cache,
+              cachePath,
+              checkCache,
+              candidates,
+              metadata,
+              library: path.resolve(library.path),
+              audit: options.reconcileLegacy,
+              recoveries: options.stagedResults,
+              apply: Boolean(options.apply),
+            })
+            console.info(
+              (options.apply ? 'Reconciliation' : 'Reconciliation preview') +
+                ': ' +
+                JSON.stringify(counts)
+            )
+            return
+          }
           const { report, reused, scanned } = await verifyLegacy(
             candidates,
             metadata,
@@ -1099,7 +1152,7 @@ export function registerPdf2CbzCommand(program: Command): void {
           )
         } catch (error) {
           program.error(
-            `Legacy verification failed: ${error instanceof Error ? error.message : String(error)}`
+            `Legacy ${options.reconcileLegacy ? 'reconciliation' : 'verification'} failed: ${error instanceof Error ? error.message : String(error)}`
           )
         }
         return
@@ -1118,6 +1171,7 @@ export function registerPdf2CbzCommand(program: Command): void {
       const cacheLibraryPath = config?.libraryPath ?? cacheRoot
       const cachePath = config?.cachePath ?? options.cachePath
       const cache = await loadCache(cacheLibraryPath, cachePath)
+      const protectedTargets = nativeTargets(cache)
       const transformConfig = effectiveTransformConfig(config, options)
       const comicInfoContext: ComicInfoContext = config
         ? {
@@ -1228,6 +1282,12 @@ export function registerPdf2CbzCommand(program: Command): void {
             pdfLibrary && isPathInsideOrSame(pdfPath, pdfLibrary.path)
               ? libraryOutputPath(pdfPath, pdfLibrary.path, options.out)
               : getOutputPath(pdfPath, options.out)
+          if (protectedTargets.has(selectionPath(cbzPath))) {
+            counts.skipped++
+            console.log('Skipping protected native CBZ: ' + cbzPath)
+            noteProgress()
+            return
+          }
           // Keep existing relative keys. A shared cache may already use this
           // relative path for another library or output directory.
           const relativeKey = path.relative(cacheRoot, pdfPath)
