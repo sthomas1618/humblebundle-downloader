@@ -40,6 +40,7 @@ import {
   guardFile,
   moveExclusive,
   sameFileContent,
+  selectionPath,
   FileChangedError,
   withReadRetries,
 } from '../../utils/safe-files'
@@ -643,11 +644,6 @@ function resolveRepairSourcePdf(entry: RepairCandidate['entry']): string | undef
     return entry.pdfOriginalPath
   }
   return undefined
-}
-
-function selectionPath(file: string): string {
-  const resolved = path.resolve(file)
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 
 function nativeTargets(cache: Awaited<ReturnType<typeof loadCache>>) {
