@@ -1651,25 +1651,26 @@ export async function downloadLibrary({
           }
         }
 
-        const selectedCandidates = selectRoutedDownloadCandidates(webCandidates, config, {
+        const productContext = {
           bundleTitle,
           productTitle: product.human_name,
           publisherMediaScores,
           publisherFolderCandidates,
-        })
+        }
+        const selectedCandidates = selectRoutedDownloadCandidates(
+          webCandidates,
+          config,
+          productContext
+        )
         const archiveCandidates = selectArchiveDownloadCandidates(
           webCandidates,
           selectedCandidates,
           config,
-          {
-            bundleTitle,
-            productTitle: product.human_name,
-            publisherMediaScores,
-            publisherFolderCandidates,
-          },
+          productContext,
           orderId
         )
-        for (const { candidate, library, routing } of selectedCandidates) {
+        for (const routedCandidate of selectedCandidates) {
+          const { candidate, library } = routedCandidate
           const cacheKey = `${orderId}:${candidate.filename}`
           const flatCacheKey = buildFlatCacheKey(library, product.human_name, candidate.filename)
           const cacheEntry = cache[cacheKey] ?? (flatCacheKey ? cache[flatCacheKey] : undefined)
@@ -1716,30 +1717,18 @@ export async function downloadLibrary({
             path.basename(canonical).toLowerCase() === candidate.filename.toLowerCase()
           )
             directPaths.push(canonical)
-          const localPath =
-            (await findExistingPath(directPaths)) ??
-            (await findAuditFile(
-              await buildAuditCandidatePaths(
-                scanPaths,
-                bundleTitle,
-                product.human_name,
-                inferredBundleFolder?.path,
-                publisherFolderCandidates,
-                candidate.filename
-              ),
-              candidate.filename,
+          let localPath = await findExistingPath(directPaths)
+          if (localPath === undefined) {
+            const match = await findLocalCandidate(productContext, routedCandidate, {
               config,
+              scanPaths,
               localDirectoryIndex,
               inferredBundleFolder,
-              routing.fallback ? undefined : library
-            ))
+            })
+            localPath = match.localPath
+          }
           const transformEntry = localPath ? findPdfCbzEntryByCbzPath(cache, localPath) : undefined
-          const exactLocal =
-            localPath &&
-            path.basename(localPath) === candidate.filename &&
-            isPathInside(library.path, localPath)
-              ? localPath
-              : undefined
+          const exactLocal = exactUpdatePath(localPath, candidate.filename, library)
           if (localPath && (!config.updateOnly || transformEntry || !exactLocal)) {
             locallySatisfied += 1
             if (!transformEntry) {
@@ -1828,29 +1817,15 @@ export async function downloadLibrary({
           }
           const localPath = archiveDirectoryIndex
             ? ((await findExistingPath([expectedDestination])) ??
-              (await findAuditFile(
-                await buildAuditCandidatePaths(
-                  [archiveLibrary.path],
-                  bundleTitle,
-                  product.human_name,
-                  undefined,
-                  publisherFolderCandidates,
-                  candidate.filename
-                ),
+              (await findArchiveFile(
+                productContext,
                 candidate.filename,
-                config,
-                archiveDirectoryIndex,
-                undefined,
                 archiveLibrary,
-                { allowEquivalentFormats: false }
+                config,
+                archiveDirectoryIndex
               )))
             : undefined
-          const exactArchive =
-            localPath &&
-            path.basename(localPath) === candidate.filename &&
-            isPathInside(archiveLibrary.path, localPath)
-              ? localPath
-              : undefined
+          const exactArchive = exactUpdatePath(localPath, candidate.filename, archiveLibrary)
           if (localPath && (!config.updateOnly || !exactArchive)) {
             locallySatisfied += 1
             cache[archiveCacheKey] = cacheEntry ?? {
@@ -2038,25 +2013,26 @@ export async function inspectDownloadState({
         }
       }
 
-      const selectedCandidates = selectRoutedDownloadCandidates(webCandidates, config, {
+      const productContext = {
         bundleTitle,
         productTitle: product.human_name,
         publisherMediaScores,
         publisherFolderCandidates,
-      })
+      }
+      const selectedCandidates = selectRoutedDownloadCandidates(
+        webCandidates,
+        config,
+        productContext
+      )
       const archiveCandidates = selectArchiveDownloadCandidates(
         webCandidates,
         selectedCandidates,
         config,
-        {
-          bundleTitle,
-          productTitle: product.human_name,
-          publisherMediaScores,
-          publisherFolderCandidates,
-        },
+        productContext,
         orderId
       )
-      for (const { candidate, library, routing } of selectedCandidates) {
+      for (const routedCandidate of selectedCandidates) {
+        const { candidate, library, routing } = routedCandidate
         const cacheKey = `${orderId}:${candidate.filename}`
         const flatCacheKey = buildFlatCacheKey(library, product.human_name, candidate.filename)
         const publisherFolder =
@@ -2070,21 +2046,12 @@ export async function inspectDownloadState({
           buildLibraryProductFolder(library, bundleTitle, product.human_name, publisherFolder),
           candidate.filename
         )
-        const localPath = await findAuditFile(
-          await buildAuditCandidatePaths(
-            scanPaths,
-            bundleTitle,
-            product.human_name,
-            inferredBundleFolder?.path,
-            publisherFolderCandidates,
-            candidate.filename
-          ),
-          candidate.filename,
+        const { localPath } = await findLocalCandidate(productContext, routedCandidate, {
           config,
+          scanPaths,
           localDirectoryIndex,
           inferredBundleFolder,
-          routing.fallback ? undefined : library
-        )
+        })
         const transformEntry = localPath ? findPdfCbzEntryByCbzPath(cache, localPath) : undefined
 
         inspection.candidates.push({
@@ -2124,24 +2091,13 @@ export async function inspectDownloadState({
           ),
           candidate.filename
         )
-        const localPath = archiveDirectoryIndex
-          ? await findAuditFile(
-              await buildAuditCandidatePaths(
-                [archiveLibrary.path],
-                bundleTitle,
-                product.human_name,
-                undefined,
-                publisherFolderCandidates,
-                candidate.filename
-              ),
-              candidate.filename,
-              config,
-              archiveDirectoryIndex,
-              undefined,
-              archiveLibrary,
-              { allowEquivalentFormats: false }
-            )
-          : undefined
+        const localPath = await findArchiveFile(
+          productContext,
+          candidate.filename,
+          archiveLibrary,
+          config,
+          archiveDirectoryIndex
+        )
 
         inspection.candidates.push({
           cacheKey: archiveCacheKey,
@@ -2410,6 +2366,75 @@ export async function buildLocalDirectoryIndex(
   return index
 }
 
+type MatchOptions = {
+  allowEquivalentFormats?: boolean
+  allowGlobalAliasMatches?: boolean
+}
+
+type LocalSearch = MatchOptions & {
+  config: AppConfig
+  scanPaths: string[]
+  localDirectoryIndex: LocalDirectoryIndex
+  inferredBundleFolder?: LocalDirectoryIndex['topLevelDirectories'][number]
+}
+
+// Organize also needs the searched paths to check for duplicates.
+export async function findLocalCandidate(
+  product: CandidateRouteContext,
+  { candidate, library, routing }: RoutedDownloadCandidate,
+  search: LocalSearch
+) {
+  const paths = await buildAuditCandidatePaths(
+    search.scanPaths,
+    product.bundleTitle,
+    product.productTitle,
+    search.inferredBundleFolder?.path,
+    product.publisherFolderCandidates,
+    candidate.filename
+  )
+  const localPath = await findAuditFile(
+    paths,
+    candidate.filename,
+    search.config,
+    search.localDirectoryIndex,
+    search.inferredBundleFolder,
+    routing.fallback ? undefined : library,
+    search
+  )
+  return { paths, localPath }
+}
+
+async function findArchiveFile(
+  product: CandidateRouteContext,
+  filename: string,
+  library: ScanLibraryConfig,
+  config: AppConfig,
+  index: LocalDirectoryIndex | undefined
+) {
+  if (!index) return
+  const paths = await buildAuditCandidatePaths(
+    [library.path],
+    product.bundleTitle,
+    product.productTitle,
+    undefined,
+    product.publisherFolderCandidates,
+    filename
+  )
+  return findAuditFile(paths, filename, config, index, undefined, library, {
+    allowEquivalentFormats: false,
+  })
+}
+
+function exactUpdatePath(
+  localPath: string | undefined,
+  filename: string,
+  library: ScanLibraryConfig
+) {
+  return localPath && path.basename(localPath) === filename && isPathInside(library.path, localPath)
+    ? localPath
+    : undefined
+}
+
 export async function findAuditFile(
   paths: string[],
   filename: string,
@@ -2417,24 +2442,20 @@ export async function findAuditFile(
   localDirectoryIndex: LocalDirectoryIndex,
   inferredBundleFolder?: LocalDirectoryIndex['topLevelDirectories'][number],
   formatConfig?: Pick<AppConfig | ScanLibraryConfig, 'formatPriority'>,
-  options: { allowEquivalentFormats?: boolean; allowGlobalAliasMatches?: boolean } = {}
+  options: MatchOptions = {}
 ): Promise<string | undefined> {
   const normalizedFilename = filename.toLowerCase()
   const allowEquivalentFormats = options.allowEquivalentFormats ?? true
-  const aliasMatches = buildFilenameAliases(filename)
-    .flatMap((alias) => [
-      ...(inferredBundleFolder?.aliases.get(alias) ?? []),
-      ...(options.allowGlobalAliasMatches
-        ? localDirectoryIndex.topLevelDirectories.flatMap(
-            (directory) => directory.aliases.get(alias) ?? []
-          )
-        : []),
-      ...(localDirectoryIndex.rootAliases.get(alias) ?? []),
-    ])
-    .filter((match, index, matches) => matches.indexOf(match) === index)
-    .filter((match) =>
-      canLocalFormatSatisfyRemote(filename, match, config, formatConfig, allowEquivalentFormats)
-    )
+  const aliases = buildFilenameAliases(filename)
+  const aliasMatches = aliases.flatMap((alias) => [
+    ...(inferredBundleFolder?.aliases.get(alias) ?? []),
+    ...(options.allowGlobalAliasMatches
+      ? localDirectoryIndex.topLevelDirectories.flatMap(
+          (directory) => directory.aliases.get(alias) ?? []
+        )
+      : []),
+    ...(localDirectoryIndex.rootAliases.get(alias) ?? []),
+  ])
   const candidateDirectoryMatches: string[] = []
 
   for (const candidate of paths) {
@@ -2443,23 +2464,23 @@ export async function findAuditFile(
       continue
     }
     const directoryFiles = await collectFiles(directory)
-    for (const alias of buildFilenameAliases(filename)) {
+    for (const alias of aliases) {
       candidateDirectoryMatches.push(...(directoryFiles.aliases.get(alias) ?? []))
     }
   }
 
-  const uniqueCandidateDirectoryMatches = candidateDirectoryMatches
-    .filter((match, index, matches) => matches.indexOf(match) === index)
-    .filter((match) =>
+  // Resolve ambiguity within each search scope, not across scopes.
+  function uniqueEligibleMatch(matches: string[]) {
+    const eligible = [...new Set(matches)].filter((match) =>
       canLocalFormatSatisfyRemote(filename, match, config, formatConfig, allowEquivalentFormats)
     )
+    return eligible.length === 1 ? eligible[0] : undefined
+  }
 
   return (
     (await findExistingPath(paths)) ??
-    (uniqueCandidateDirectoryMatches.length === 1
-      ? uniqueCandidateDirectoryMatches[0]
-      : undefined) ??
-    (aliasMatches.length === 1 ? aliasMatches[0] : undefined) ??
+    uniqueEligibleMatch(candidateDirectoryMatches) ??
+    uniqueEligibleMatch(aliasMatches) ??
     inferredBundleFolder?.files.get(normalizedFilename)?.[0] ??
     localDirectoryIndex.rootFiles.get(normalizedFilename)
   )
@@ -2844,44 +2865,36 @@ export async function auditLibrary({
           }
         }
 
-        const selectedCandidates = selectRoutedDownloadCandidates(webCandidates, config, {
+        const productContext = {
           bundleTitle,
           productTitle: product.human_name,
           publisherMediaScores,
           publisherFolderCandidates,
-        })
+        }
+        const selectedCandidates = selectRoutedDownloadCandidates(
+          webCandidates,
+          config,
+          productContext
+        )
         const archiveCandidates = selectArchiveDownloadCandidates(
           webCandidates,
           selectedCandidates,
           config,
-          {
-            bundleTitle,
-            productTitle: product.human_name,
-            publisherMediaScores,
-            publisherFolderCandidates,
-          },
+          productContext,
           orderId
         )
         summary.selectedCandidates += selectedCandidates.length + archiveCandidates.length
-        for (const { candidate, library, routing } of selectedCandidates) {
+        for (const routedCandidate of selectedCandidates) {
+          const { candidate, library } = routedCandidate
           const cacheKey = `${orderId}:${candidate.filename}`
           const flatCacheKey = buildFlatCacheKey(library, product.human_name, candidate.filename)
           forget(cacheKey)
-          const localPath = await findAuditFile(
-            await buildAuditCandidatePaths(
-              scanPaths,
-              bundleTitle,
-              product.human_name,
-              inferredBundleFolder?.path,
-              publisherFolderCandidates,
-              candidate.filename
-            ),
-            candidate.filename,
+          const { localPath } = await findLocalCandidate(productContext, routedCandidate, {
             config,
+            scanPaths,
             localDirectoryIndex,
             inferredBundleFolder,
-            routing.fallback ? undefined : library
-          )
+          })
           if (!localPath) {
             continue
           }
@@ -2915,24 +2928,13 @@ export async function auditLibrary({
         }
         for (const { candidate, archiveLibrary, archiveCacheKey } of archiveCandidates) {
           forget(archiveCacheKey)
-          const localPath = archiveDirectoryIndex
-            ? await findAuditFile(
-                await buildAuditCandidatePaths(
-                  [archiveLibrary.path],
-                  bundleTitle,
-                  product.human_name,
-                  undefined,
-                  publisherFolderCandidates,
-                  candidate.filename
-                ),
-                candidate.filename,
-                config,
-                archiveDirectoryIndex,
-                undefined,
-                archiveLibrary,
-                { allowEquivalentFormats: false }
-              )
-            : undefined
+          const localPath = await findArchiveFile(
+            productContext,
+            candidate.filename,
+            archiveLibrary,
+            config,
+            archiveDirectoryIndex
+          )
           if (!localPath) {
             continue
           }

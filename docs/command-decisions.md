@@ -89,6 +89,20 @@ EPUB/MOBI-for-PDF exception does not apply to cleanup.
 See the [ranking tests](../tests/format-priority.test.ts) and the
 [cross-command matrix](../tests/format-routing-matrix.test.ts).
 
+## Phase 6C.2: Local file matching
+
+Download, audit, deep inspection and organize use the same
+[primary search](../src/download/downloader.ts) (`findLocalCandidate`).
+Exact candidate paths precede a unique eligible directory alias, then a
+unique eligible broader alias, then indexed filename matches. Canonical
+organization can opt into global aliases. Archive searches use the archive
+root and reject equivalent formats.
+
+Download checks the expected destination and eligible flat-index path before
+the indexed search. A match alone does not authorize an update: the filename
+must match exactly and the path must be inside the routed library. Transform
+protection and source ownership checks remain separate from path discovery.
+
 ## Open questions, not policy
 
 These are code-review findings to reproduce before changing behavior. Record
