@@ -1,8 +1,8 @@
-import { mkdtemp, readFile, rm, writeFile, mkdir, readdir, rename } from 'node:fs/promises'
+import fs, { mkdtemp, readFile, rm, writeFile, mkdir, readdir, rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 
 import { pdf2cbzCommandTestUtils as utils } from '../src/cli/commands/pdf2cbz'
 import { comic, runPdf2Cbz as run } from './helpers/pdf'
@@ -155,6 +155,69 @@ describe('PDF conversion safety', () => {
     }
     upper.cbzPath = root + '/nested/../issue.cbz'
     await expect(preview('normalized.json')).rejects.toThrow(duplicate)
+  })
+
+  describe('verification report replacement', () => {
+    const metadata = { version: 1 as const, updatedAt: 'now', orders: {} }
+    const locked = Object.assign(new Error('Report locked'), { code: 'EPERM' })
+    let file: string
+
+    beforeEach(async () => {
+      file = path.join(root, 'report.json')
+      await verifyLegacy([], metadata, root, file)
+    })
+
+    it.skipIf(process.platform !== 'win32')(
+      'retries a temporary lock on the same checkpoint',
+      async () => {
+        const hook = spyOn(fs, 'rename').mockRejectedValueOnce(locked)
+        try {
+          await verifyLegacy([], metadata, root, file)
+          expect(hook.mock.calls.length).toBeGreaterThan(1)
+          expect(hook.mock.calls[1]).toEqual(hook.mock.calls[0])
+        } finally {
+          hook.mockRestore()
+        }
+      }
+    )
+
+    it.skipIf(process.platform !== 'win32')(
+      'preserves a report changed during a retry',
+      async () => {
+        const hook = spyOn(fs, 'rename').mockImplementationOnce(async () => {
+          await writeFile(file, 'another writer')
+          throw locked
+        })
+        try {
+          await expect(verifyLegacy([], metadata, root, file)).rejects.toBeInstanceOf(
+            FileChangedError
+          )
+          expect(hook).toHaveBeenCalledTimes(1)
+          expect(await readFile(file, 'utf8')).toBe('another writer')
+        } finally {
+          hook.mockRestore()
+        }
+      }
+    )
+
+    for (const code of ['EPERM', 'ENOSPC']) {
+      it('keeps the previous report and cleans staging on persistent ' + code, async () => {
+        const before = await readFile(file, 'utf8')
+        const failure = Object.assign(new Error(code), { code })
+        const hook = spyOn(fs, 'rename').mockRejectedValue(failure)
+        try {
+          await expect(verifyLegacy([], metadata, root, file)).rejects.toBe(failure)
+          expect(hook).toHaveBeenCalledTimes(
+            process.platform === 'win32' && code === 'EPERM' ? 6 : 1
+          )
+          expect(await readFile(file, 'utf8')).toBe(before)
+          const files = await readdir(root)
+          expect(files.filter((name) => name.endsWith('.tmp'))).toEqual([])
+        } finally {
+          hook.mockRestore()
+        }
+      })
+    }
   })
 
   it('resumes past missing files and recognizes native downloads by content, not name', async () => {

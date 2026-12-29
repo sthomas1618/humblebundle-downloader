@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat, readFile, writeFile, rename, rm, mkdir, link } from 'node:fs/promises'
+import fs, { lstat, readFile, writeFile, rm, mkdir, link } from 'node:fs/promises'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { PdfCbzCacheEntry } from '../download/cache'
 import type { MetadataData } from '../download/metadata'
-import { stableRead } from '../utils/safe-files'
+import { guardFile, stableRead } from '../utils/safe-files'
 import { getPdfPageCount, inspectCbzImageSet, validatePdfImageSet } from './pdf2cbz-helpers'
 
 export type Candidate = { cacheKey: string; entry: PdfCbzCacheEntry; pdf?: string }
@@ -223,6 +224,27 @@ export async function previousReport(file: string, library: string): Promise<Rep
   }
 }
 
+async function replaceReport(temporary: string, file: string): Promise<void> {
+  if (process.platform !== 'win32') return fs.rename(temporary, file)
+
+  // Windows readers can briefly block replacement. Never unlink the last checkpoint.
+  const checkUnchanged = await guardFile(file)
+  const waits = [50, 150, 400, 800, 1600]
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.rename(temporary, file)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (attempt >= waits.length || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) {
+        throw error
+      }
+      await delay(waits[attempt])
+      await checkUnchanged()
+    }
+  }
+}
+
 export async function verifyLegacy(
   candidates: Candidate[],
   metadata: MetadataData,
@@ -250,7 +272,7 @@ export async function verifyLegacy(
     await mkdir(path.dirname(file), { recursive: true })
     try {
       await writeFile(temporary, JSON.stringify(report, undefined, 2) + '\n', { flag: 'wx' })
-      await (exists ? rename(temporary, file) : link(temporary, file))
+      await (exists ? replaceReport(temporary, file) : link(temporary, file))
       exists = true
     } finally {
       await rm(temporary, { force: true })
