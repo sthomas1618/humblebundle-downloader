@@ -5,6 +5,11 @@ import fs, { constants } from 'node:fs'
 import { copyFile, link, lstat, mkdir, rename, rm, unlink } from 'node:fs/promises'
 import path from 'node:path'
 
+export function selectionPath(file: string): string {
+  const resolved = path.resolve(file)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
 export class FileChangedError extends Error {
   constructor(
     readonly file: string,
@@ -52,12 +57,21 @@ export async function fileDigest(
   file: string,
   algorithm: 'sha256' | 'md5' = 'sha256'
 ): Promise<string> {
+  return stableRead(file, async () => {
+    const hash = createHash(algorithm)
+    for await (const chunk of fs.createReadStream(file)) hash.update(chunk)
+    return hash.digest('hex')
+  })
+}
+
+// Retry the entire observation so hashes and inspection results describe the same file.
+export async function stableRead<T>(file: string, read: () => Promise<T>): Promise<T> {
   const scan = scans.getStore()
-  if (!scan) return digestOnce(file, algorithm)
+  if (!scan) return readOnce(file, read)
   const waits = [250, 1000]
   for (let attempt = 1; ; attempt++) {
     try {
-      const digest = await digestOnce(file, algorithm)
+      const digest = await readOnce(file, read)
       if (attempt > 1) scan.recoveredReads++
       return digest
     } catch (error) {
@@ -76,18 +90,18 @@ export async function fileDigest(
   }
 }
 
-async function digestOnce(file: string, algorithm: string): Promise<string> {
+async function readOnce<T>(file: string, read: () => Promise<T>): Promise<T> {
   const check = await guardFile(file)
-  const hash = createHash(algorithm)
+  let result: T
   try {
-    for await (const chunk of fs.createReadStream(file)) hash.update(chunk)
+    result = await read()
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT')
       throw new FileChangedError(file, ['missing'])
     throw error
   }
   await check()
-  return hash.digest('hex')
+  return result
 }
 
 export async function sameFileContent(left: string, right: string): Promise<boolean> {
