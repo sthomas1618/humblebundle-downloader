@@ -170,7 +170,9 @@ describe('PDF conversion safety', () => {
     it.skipIf(process.platform !== 'win32')(
       'retries a temporary lock on the same checkpoint',
       async () => {
-        const hook = spyOn(fs, 'rename').mockRejectedValueOnce(locked)
+        const hook = spyOn(fs, 'rename').mockImplementationOnce(async () => {
+          throw locked
+        })
         try {
           await verifyLegacy([], metadata, root, file)
           expect(hook.mock.calls.length).toBeGreaterThan(1)
@@ -204,7 +206,10 @@ describe('PDF conversion safety', () => {
       it('keeps the previous report and cleans staging on persistent ' + code, async () => {
         const before = await readFile(file, 'utf8')
         const failure = Object.assign(new Error(code), { code })
-        const hook = spyOn(fs, 'rename').mockRejectedValue(failure)
+        // Older Bun versions can reject eagerly with mockRejectedValue.
+        const hook = spyOn(fs, 'rename').mockImplementation(async () => {
+          throw failure
+        })
         try {
           await expect(verifyLegacy([], metadata, root, file)).rejects.toBe(failure)
           expect(hook).toHaveBeenCalledTimes(
