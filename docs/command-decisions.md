@@ -46,6 +46,25 @@ not a claim that every combination already has a test.
 Use the [library scenario harness](../tests/helpers/README.md) for shared fixtures
 and examples of running real command functions against an offline catalog.
 
+### Phase 6B.4: File identity findings
+
+Run `bun test tests/file-identity.test.ts --todo` to include the three pending
+cases. They describe proposed behavior, not a contract for the current bugs:
+
+- Doctor reports both size and hash mismatches for an accepted EPUB when the
+  catalog only offers a PDF. Those validators describe the PDF, not the EPUB.
+- Offline audit adds a native CBZ cache entry for a tracked conversion at the
+  same path. Download skips that entry. Decide what the entry represents before
+  making the two commands agree.
+- A failed conversion record suppresses hash validation of a later same-path
+  CBZ, even when the bytes differ from the native edition.
+
+The active tests cover native corruption, generated files and local substitutes.
+Canonical organization can keep the local filename and return early, so an
+unchanged path alone does not establish that a CBZ came from the selected PDF.
+
+### Scenario matrix
+
 Use temporary libraries and mocked order data. Assert the selected candidate,
 actual local match, cache and flat-index changes, diagnostic category and files
 left on disk. A shared final count alone can hide different decisions.
