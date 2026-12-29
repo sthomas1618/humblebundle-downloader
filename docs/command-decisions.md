@@ -43,6 +43,9 @@ not a claim that every combination already has a test.
 
 ## Phase 6B characterization cases
 
+Use the [library scenario harness](../tests/helpers/README.md) for shared fixtures
+and examples of running real command functions against an offline catalog.
+
 Use temporary libraries and mocked order data. Assert the selected candidate,
 actual local match, cache and flat-index changes, diagnostic category and files
 left on disk. A shared final count alone can hide different decisions.
