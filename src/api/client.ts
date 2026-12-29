@@ -35,6 +35,7 @@ export type TroveProduct = {
     string,
     {
       machine_name: string
+      file_size?: number
       md5?: string
       timestamp?: string
       uploaded_at?: string

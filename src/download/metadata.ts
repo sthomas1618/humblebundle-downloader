@@ -1,5 +1,5 @@
-import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { isRecord, readState, writeState } from './state'
 
 import type { OrderResponse } from '../api/client'
 
@@ -51,18 +51,34 @@ function getExtension(filename: string): string {
 }
 
 function normalizeMetadata(data: unknown): MetadataData {
-  if (!data || typeof data !== 'object') {
-    return emptyMetadata()
-  }
-  const metadata = data as Partial<MetadataData>
-  if (metadata.version !== 1 || !metadata.orders || typeof metadata.orders !== 'object') {
-    return emptyMetadata()
+  if (!isRecord(data) || data.version !== 1 || !isRecord(data.orders))
+    throw new Error('Invalid or unsupported metadata snapshot')
+  for (const [key, order] of Object.entries(data.orders)) {
+    if (
+      !isRecord(order) ||
+      typeof order.orderId !== 'string' ||
+      typeof order.bundleTitle !== 'string' ||
+      !Array.isArray(order.products)
+    )
+      throw new Error(`Invalid metadata order ${key}`)
+    for (const product of order.products) {
+      if (
+        !isRecord(product) ||
+        typeof product.productTitle !== 'string' ||
+        !Array.isArray(product.downloads) ||
+        !product.downloads.every(
+          (item) =>
+            isRecord(item) && typeof item.filename === 'string' && typeof item.cacheKey === 'string'
+        )
+      )
+        throw new Error(`Invalid product in order ${key}`)
+    }
   }
   return {
+    ...data,
     version: 1,
-    updatedAt:
-      typeof metadata.updatedAt === 'string' ? metadata.updatedAt : new Date().toISOString(),
-    orders: metadata.orders as Record<string, MetadataOrder>,
+    orders: data.orders as MetadataData['orders'],
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
   }
 }
 
@@ -74,15 +90,7 @@ export async function loadMetadata(
   libraryPath: string,
   metadataPath?: string
 ): Promise<MetadataData> {
-  try {
-    const data = await readFile(resolveMetadataPath(libraryPath, metadataPath), 'utf8')
-    return normalizeMetadata(JSON.parse(data))
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return emptyMetadata()
-    }
-    return emptyMetadata()
-  }
+  return readState(resolveMetadataPath(libraryPath, metadataPath), normalizeMetadata, emptyMetadata)
 }
 
 export async function saveMetadata(
@@ -92,23 +100,7 @@ export async function saveMetadata(
 ): Promise<void> {
   metadata.updatedAt = new Date().toISOString()
   const metadataPath = resolveMetadataPath(libraryPath, metadataPathOverride)
-  const temporaryPath = `${metadataPath}.tmp`
-  await mkdir(path.dirname(metadataPath), { recursive: true })
-  await writeFile(temporaryPath, `${JSON.stringify(metadata, undefined, 2)}\n`)
-  try {
-    await rename(temporaryPath, metadataPath)
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      'code' in error &&
-      (error.code === 'EPERM' || error.code === 'EACCES')
-    ) {
-      await copyFile(temporaryPath, metadataPath)
-      await rm(temporaryPath, { force: true })
-      return
-    }
-    throw error
-  }
+  await writeState(metadataPath, JSON.stringify(metadata, undefined, 2) + '\n')
 }
 
 export function upsertOrderMetadata(

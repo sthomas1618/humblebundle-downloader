@@ -1,5 +1,5 @@
-import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { isRecord, readState, writeState } from './state'
 
 export type CacheEntry = {
   urlLastModified?: string
@@ -110,37 +110,52 @@ function defaultPdfCbzCache(): PdfCbzCache {
   }
 }
 
-function mergePdfCbzCaches(target: PdfCbzCache, source?: PdfCbzCache): PdfCbzCache {
-  if (!source) {
-    return target
-  }
-  return {
-    version: target.version ?? source.version,
-    entries: {
-      ...source.entries,
-      ...target.entries,
-    },
-  }
+function indexEntries(value: unknown, name: string) {
+  if (!isRecord(value) || value.version !== 1 || !isRecord(value.entries))
+    throw new Error(`Invalid or unsupported ${name} index`)
+  return Object.entries(value.entries)
 }
 
 function normalizeCache(data: unknown): CacheData {
-  if (!data || typeof data !== 'object') {
-    return {}
+  if (!isRecord(data)) throw new Error('Expected a cache object')
+  for (const [key, value] of Object.entries(data)) {
+    if (!isRecord(value)) throw new Error(`Invalid cache entry ${key}`)
+    if (key === 'flatIndex') {
+      for (const [id, entry] of indexEntries(value, key)) {
+        if (
+          !isRecord(entry) ||
+          typeof entry.canonicalPath !== 'string' ||
+          !Array.isArray(entry.bundleLocations) ||
+          !entry.bundleLocations.every(
+            (location) => isRecord(location) && typeof location.cacheKey === 'string'
+          )
+        )
+          throw new Error(`Invalid flat entry ${id}`)
+      }
+    } else if (key === 'transforms') {
+      if (value.pdf === undefined) continue
+      if (!isRecord(value.pdf)) throw new Error('Invalid PDF transforms')
+      if (value.pdf.cbz === undefined) continue
+      for (const [id, entry] of indexEntries(value.pdf.cbz, 'PDF transform')) {
+        if (
+          !isRecord(entry) ||
+          (entry.version !== undefined && entry.version !== 1) ||
+          typeof entry.cbzPath !== 'string' ||
+          typeof entry.pdfSize !== 'number' ||
+          typeof entry.pdfMtimeMs !== 'number' ||
+          typeof entry.lastGeneratedMs !== 'number'
+        )
+          throw new Error(`Invalid PDF transform ${id}`)
+      }
+    } else if (
+      ['urlLastModified', 'uploadedAt', 'md5'].some(
+        (field) => value[field] !== undefined && typeof value[field] !== 'string'
+      )
+    ) {
+      throw new Error(`Invalid download metadata for ${key}`)
+    }
   }
-  const cache = data as CacheData
-  if (cache.flatIndex?.version !== 1 || !cache.flatIndex.entries) {
-    delete cache.flatIndex
-  }
-  const transforms = cache.transforms
-  const existing = transforms?.pdf?.cbz
-  if (existing) {
-    const pdfTransforms = transforms?.pdf
-    const updatedPdf = pdfTransforms
-      ? { ...pdfTransforms, cbz: mergePdfCbzCaches(existing) }
-      : { cbz: mergePdfCbzCaches(existing) }
-    cache.transforms = transforms ? { ...transforms, pdf: updatedPdf } : { pdf: updatedPdf }
-  }
-  return cache
+  return data as CacheData
 }
 
 function ensureFlatIndex(cache: CacheData): FlatIndex {
@@ -275,15 +290,7 @@ export function shouldSkipFailedPdfCbz(
 }
 
 export async function loadCache(libraryPath: string, cachePath?: string): Promise<CacheData> {
-  try {
-    const data = await readFile(resolveCachePath(libraryPath, cachePath), 'utf8')
-    return normalizeCache(JSON.parse(data))
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return {}
-    }
-    return {}
-  }
+  return readState(resolveCachePath(libraryPath, cachePath), normalizeCache, () => ({}))
 }
 
 export async function saveCache(
@@ -293,21 +300,5 @@ export async function saveCache(
 ): Promise<void> {
   const payload = JSON.stringify(cache, undefined, 2)
   const cachePath = resolveCachePath(libraryPath, cachePathOverride)
-  const temporaryPath = `${cachePath}.tmp`
-  await mkdir(path.dirname(cachePath), { recursive: true })
-  await writeFile(temporaryPath, payload)
-  try {
-    await rename(temporaryPath, cachePath)
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      'code' in error &&
-      (error.code === 'EPERM' || error.code === 'EACCES')
-    ) {
-      await copyFile(temporaryPath, cachePath)
-      await rm(temporaryPath, { force: true })
-      return
-    }
-    throw error
-  }
+  await writeState(cachePath, payload)
 }

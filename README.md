@@ -415,7 +415,7 @@ Common options mirrored from the Python CLI:
 - `hbd organize`: Move existing selected files into the routed library; dry-run by default, use `--apply` to move files. Add `--canonical` to also normalize folder layout inside the same library, or `--flat` to use publisher/series folders and mark config-backed libraries flat on apply.
 - `hbd cleanup`: Remove empty folders from configured library roots; dry-run by default, use `--apply` to delete empty folders.
 - `-t, --trove`: Only download Humble Trove content.
-- `-u, --update`: Only check for updates.
+- `-u, --update`: Check existing downloads for updates and restore missing files.
 - `-p, --platform <platform...>`: Limit content by platform.
 - `--progress`: Show per-item progress.
 - `-e, --exclude <ext...>`: Ignore file extensions.
@@ -431,6 +431,23 @@ bun run hbd audit --cookie-file cookies.txt --library-path "Downloaded Library"
 
 Add `--offline` to skip per-file HEAD metadata checks during audit runs. Audit
 still loads your Humble library metadata, so auth is still required.
+
+A cached download still needs a local file. Missing primary and archive files are
+downloaded again even if the server reports the same modification time. With
+`--update`, exact files in the destination library are checked for changes.
+Equivalent formats and tracked PDF conversions are left in place. Downloads are
+staged separately and checked against available sizes and checksums before replacement.
+
+Explicit path, platform, extension and priority options apply to routed downloads
+as well as fallback selections. A purchase-key audit refreshes the selected orders.
+Filtered and configured-library audits refresh the selected candidates. Other
+purchases, shared flat-file links and PDF conversion records are retained. Trove
+and ordinary purchases are audited separately. An unfiltered purchase audit
+without named libraries rebuilds the purchase entries.
+
+If the cache or catalog snapshot is unreadable, malformed or unsupported, the
+command stops and identifies the affected file. Check permissions or restore
+a valid backup before retrying. Missing files are initialized on the next save.
 
 Config files are strict JSON and intentionally do not store auth secrets. Keep
 using `--session-auth` or `--cookie-file` when running commands.

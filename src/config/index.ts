@@ -141,6 +141,8 @@ export type LoadedConfigFile = {
  * Normalized app configuration used across modules.
  */
 export type AppConfig = {
+  destinationOverride?: string
+  filteredSelection?: boolean
   /** Config file path when loaded from .hbd/config.json, --config, or HBD_CONFIG. */
   configPath?: string
   /** Media root used to resolve config-relative paths. */
@@ -1021,6 +1023,16 @@ export function resolveConfig(overrides: ConfigOverrides): AppConfig {
     throw new Error(`Configured library "${activeLibraryName ?? ''}" does not exist.`)
   }
 
+  // Only explicit invocation filters apply across routes. Defaults from the
+  // active library must not leak into other named libraries.
+  for (const [name, library] of Object.entries(libraries)) {
+    if (name === activeLibraryName && overrides.libraryPath) library.path = overrides.libraryPath
+    if (overrides.platformInclude)
+      library.platformInclude = normalizeValues(overrides.platformInclude)
+    if (overrides.extInclude) library.extInclude = normalizeValues(overrides.extInclude)
+    if (overrides.extExclude) library.extExclude = normalizeValues(overrides.extExclude)
+    if (overrides.formatPriority) library.formatPriority = normalizeValues(overrides.formatPriority)
+  }
   const activeLibrary = activeLibraryName ? libraries[activeLibraryName] : undefined
   const libraryPath = overrides.libraryPath ?? activeLibrary?.path ?? 'Downloaded Library'
   const effectiveConfig = {
@@ -1058,6 +1070,13 @@ export function resolveConfig(overrides: ConfigOverrides): AppConfig {
     configPath: overrides.configPath,
     mediaRoot: overrides.mediaRoot,
     libraryName: activeLibraryName,
+    destinationOverride: overrides.libraryPath,
+    filteredSelection: Boolean(
+      overrides.formatPriority ||
+      overrides.extInclude ||
+      overrides.extExclude ||
+      overrides.platformInclude
+    ),
     layout: overrides.layout,
     flatConflictResolution: overrides.flatConflictResolution,
     hasConfiguredLibraries,
