@@ -369,6 +369,9 @@ TypeScript layout that can be incrementally implemented.
 
 ### Module overview
 
+See the [cross-command decision matrix](docs/command-decisions.md) before changing
+format selection, local file matching, or the rules for modifying library files.
+
 ```
 src/
   api/        # API clients and request helpers
