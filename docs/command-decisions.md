@@ -1,0 +1,83 @@
+# Cross-command decision matrix
+
+Phase 6A baseline: `fe3df39` (PR #36). This documents the TypeScript CLI, not
+the original Python implementation. It changes no behavior. Update the relevant
+row and tests together when a policy changes.
+
+**Commands should agree on what a file is. They need not agree on what to do
+with it.** A local EPUB can cover a reading need without being the requested
+PDF, a valid PDF archive copy, or a file whose bytes can be compared to a PDF
+checksum. Keep those decisions separate.
+
+## Shared decisions
+
+Use the same inputs and definitions wherever these questions arise. Not every
+command asks every question, and some implementations still differ (see below).
+
+| Question                          | Facts to preserve                                                                                                                                                                                                      | Existing implementation                                                                                              |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| What is in scope?                 | Active library, purchase keys, scan roots, platform and extension filters, explicit overrides, ordinary purchases vs. Trove.                                                                                           | [Configuration](../src/config/index.ts), [CLI resolution](../src/cli/utils/config.ts)                                |
+| Which remote files are preferred? | Filter candidates, route by tier, apply each library's ordered preferences, then resolve competing routes by order. If no preferred extension is available, retain eligible candidates rather than inventing a format. | [Downloader](../src/download/downloader.ts): `selectRoutedDownloadCandidates`, `selectPreferredDownloadCandidates`   |
+| What exists locally?              | Distinguish expected destination, actual path and library, exact filename, alias, different extension, ambiguous match and absence. A cache key is not proof of a file.                                                | [Downloader](../src/download/downloader.ts): `buildAuditCandidatePaths`, `findAuditFile`, `buildLocalDirectoryIndex` |
+| What does it represent?           | Track the remote product, source PDF, native download, generated output and observed legacy or staged evidence separately. Matching a path does not establish source ownership.                                        | [Transform cache](../src/download/cache.ts): `findPdfCbzEntryByCbzPath`, `isPdfCbzTransformForSource`                |
+| What is verified?                 | Filename, format rank, structural validity, Humble checksum, observed fingerprint and trusted generation hashes answer different questions. File changes can invalidate earlier evidence.                              | [Stable reads](../src/utils/safe-files.ts), [legacy verification](../src/tools/verify-legacy.ts)                     |
+
+## Intentional policy differences
+
+Treat these as constraints on a refactor. The links point to existing evidence,
+not a claim that every combination already has a test.
+
+| Operation                                        | Decision to preserve                                                                                                                                                                        | Effect and limits                                                                                                                                                                                                                                              | Evidence                                                                                                  |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `download`                                       | An acceptable local file can satisfy a primary selection. A cached timestamp alone cannot satisfy a missing file.                                                                           | Stage transfers and check available validators before publishing. Do not infer replacement permission from format priority.                                                                                                                                    | [Synchronization](../tests/synchronization.test.ts)                                                       |
+| `download --update`                              | Check exact filenames in the destination library for changes. Leave qualifying equivalents and tracked conversions alone.                                                                   | Restore missing files; do not update an alias or another library's copy in place as if it were the original.                                                                                                                                                   | [Synchronization](../tests/synchronization.test.ts)                                                       |
+| Archive download, audit and deep inspection      | After a preferred primary selection, choose the first eligible configured archive format in the same routed library, excluding primary extensions. No archive selection on fallback-to-all. | Match in the mirror with format substitution disabled. Same-extension aliases may qualify. Keep archive cache keys separate.                                                                                                                                   | [Format priority](../tests/format-priority.test.ts), [audit layout](../tests/audit-layout.test.ts)        |
+| `audit`                                          | Discover existing files across scan roots and rebuild associations. A match outside the destination library can still count.                                                                | Writes cache and catalog, not media. Preserve transforms, unrelated purchases and shared links in scoped audits. Full unfiltered purchase rebuilds and Trove have separate scopes. `--offline` skips per-file HEAD checks, not authentication.                 | [Audit layout](../tests/audit-layout.test.ts), [synchronization](../tests/synchronization.test.ts)        |
+| `doctor` / `--deep` / `--hash`                   | Check local setup by default. Deep inspection compares selected downloads with cache and disk; hashing implies deep inspection. A found file can still be misplaced.                        | Report discrepancies, not repairs. An expected archive mirror is not a misplaced primary. Do not compare a generated CBZ to its source PDF's bytes.                                                                                                            | [Doctor](../tests/doctor.test.ts)                                                                         |
+| `organize`                                       | Route existing files from saved metadata. Normal placement accepts files already in the routed library. Canonical or flat placement may reorganize within it.                               | Preview by default. Preserve the actual extension. Consider existing non-selected alternates separately, requiring their own extension and not treating absent alternates as missing preferred downloads. Canonical discovery can search aliases more broadly. | [Organization](../tests/organize.test.ts): alternate formats, equivalent filenames, canonical matches     |
+| `cleanup`                                        | Empty folders by default. Legacy matching may rank by aliases, title, format and size. An ambiguous order needs review.                                                                     | Preview by default. Duplicate removal checks retained content; a format match alone is insufficient. Explicit `--legacy-folders --resolve-conflicts prefer-canonical --apply` can discard different content.                                                   | [Cleanup](../tests/cleanup.test.ts), [applyCleanupActions](../src/cleanup/cleanup.ts)                     |
+| `enrich-metadata`                                | Inspect supported local files, including eligible archive mirrors, not just the preferred download.                                                                                         | Write a separate evidence sidecar. Conflicting metadata is not permission to rename, delete or download media.                                                                                                                                                 | [Enrichment](../tests/enriched-metadata.test.ts)                                                          |
+| `pdf2cbz`                                        | Explicit transformation is independent of download priority. A CBZ preference is not a conversion request.                                                                                  | Render pages. Protect reconciled native targets even with `--overwrite` when using the same cache. Source archiving requires verified output and an eligible source.                                                                                           | [Conversion safety](../tests/pdf-correctness.test.ts)                                                     |
+| `pdf2cbz --validate` / `--repair`                | Require a generated render and matching trusted PDF and CBZ hashes. Missing evidence is not an instruction to rebuild.                                                                      | Validation does not write. Repair can rerender eligible outputs; `--force` does not bypass ownership checks. Repair does not archive sources.                                                                                                                  | [PDF command](../src/cli/commands/pdf2cbz.ts): `runPdf2CbzRepairMode`                                     |
+| `pdf2cbz --verify-legacy` / `--reconcile-legacy` | Verification can inspect untrusted historical pairs. Reconciliation requires a complete audit and checks freshness.                                                                         | Verification writes a resumable report only. Reconciliation previews by default; `--apply` records provenance and can publish verified staged recoveries only to missing targets. Observations never become trusted generation hashes.                         | [Reconciliation](../src/tools/reconcile-legacy.ts), [conversion safety](../tests/pdf-correctness.test.ts) |
+
+## Phase 6B characterization cases
+
+Use temporary libraries and mocked order data. Assert the selected candidate,
+actual local match, cache and flat-index changes, diagnostic category and files
+left on disk. A shared final count alone can hide different decisions.
+
+| Fixture                                                                               | Expected distinction to preserve                                                                                                                      |
+| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Configured books prefer EPUB, then PDF. Only PDF offered, local EPUB present.         | Primary discovery may accept the EPUB. Organization keeps its extension. An explicit PDF archive requirement still needs a PDF.                       |
+| EPUB offered, only lower-ranked PDF local.                                            | The PDF does not satisfy the preferred EPUB. It can still be organized as an existing alternate.                                                      |
+| No configured libraries; remote PDF and local EPUB or MOBI.                           | Preserve the legacy ebook exception in `canLocalFormatSatisfyRemote`. Do not silently extend it to configured libraries, archive matching or cleanup. |
+| Same product in two orders; refresh only one.                                         | Preserve the other order's shared flat link and transform record. Test purchase-key scope separately from filtered and Trove audits.                  |
+| PDF in another scan root; destination missing.                                        | Discovery can report presence, doctor can report wrong placement, and organize can propose a move. Update must not overwrite the out-of-library copy. |
+| Native CBZ, trusted render, legacy extraction and staged recovery with similar names. | Test all four independently. Only the trusted render can qualify for automatic repair. No preference setting authorizes replacing a native file.      |
+
+## Open questions, not policy
+
+These are code-review findings to reproduce before changing behavior. Record
+current results separately from proposed fixes. Do not turn a suspected defect
+into a permanent contract just because a characterization test captures it.
+
+1. **Audit and conversion associations.** In [the downloader](../src/download/downloader.ts),
+   `downloadLibrary` skips ordinary cache and flat-index writes for a tracked
+   transform. `auditLibrary` writes those associations after a local match without
+   the same check. Run both against a converted CBZ sharing a native filename.
+   Should the cache represent local satisfaction, remote identity, or both separately?
+2. **Doctor and byte identity.** [Deep validation](../src/doctor/doctor.ts) skips
+   size and hash comparisons for tracked transforms but not explicitly for other
+   equivalent formats. Test the EPUB-for-PDF case with deliberately different
+   sizes and hashes. Distinguish substitution from corruption.
+3. **Transform ownership.** [Organization](../src/organize/organize.ts) checks
+   the source relationship in its extension-conflict branch. Download and deep
+   inspection look up a transform by output path. Test unrelated PDFs with the
+   same stem, including a failed record with a subsequently created CBZ. Which
+   decisions require a proven source relationship?
+4. **Ranking versus permission.** Compare `getFormatPreferenceRank` in
+   [download](../src/download/downloader.ts) with `formatRank` in
+   [cleanup](../src/cleanup/cleanup.ts). Test equal, higher, lower and unranked
+   extensions. Share the ordering calculation only after confirming parity;
+   whether substitution is allowed belongs to the operation.
