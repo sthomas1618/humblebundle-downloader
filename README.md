@@ -217,6 +217,11 @@ For slower integrity checks where Humble provides MD5 metadata, add `--hash`:
 bun run hbd doctor --deep --hash --session-auth "COOKIE_VALUE"
 ```
 
+Doctor checks publisher size and MD5 only for matching formats. For example,
+an accepted EPUB is not checked against a PDF's checksum. A tracked PDF-to-CBZ
+conversion counts as a local match in audit without creating a native download
+entry. A failed conversion alone does not exempt a later CBZ from validation.
+
 Preview moves that would put existing files into the library selected by the
 same routing rules used by audit and download:
 

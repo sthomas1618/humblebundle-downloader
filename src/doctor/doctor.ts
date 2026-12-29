@@ -11,6 +11,7 @@ import {
   type DownloadInspectionItem,
 } from '../download/downloader'
 import { resolveCachePath, type CacheData, type CacheEntry } from '../download/cache'
+import { fileDigest } from '../utils/safe-files'
 
 type DoctorStatus = 'ok' | 'warn' | 'fail' | 'info'
 
@@ -428,6 +429,16 @@ async function md5File(filePath: string): Promise<string> {
   })
 }
 
+async function matchesConversion(item: DownloadInspectionItem, hash: boolean): Promise<boolean> {
+  const { localPath, transformEntry } = item
+  if (!localPath || !transformEntry) return false
+  if (transformEntry.transformStatus !== 'failed') return true
+
+  // A failed retry can leave a previous output in place. The path alone proves nothing.
+  const digest = transformEntry.cbzSha256 ?? transformEntry.reconciliation?.observedCbzSha256
+  return Boolean(hash && digest && (await fileDigest(localPath)) === digest)
+}
+
 async function validateDeepCache(options: {
   config: AppConfig
   client: ApiClient
@@ -473,7 +484,13 @@ async function validateDeepCache(options: {
         (validation.routing.routeCounts[route.routeId] ?? 0) + 1
     }
 
-    const satisfiedByTransform = Boolean(item.transformEntry && item.localPath)
+    const satisfiedByTransform = await matchesConversion(item, options.hash)
+    const comparablePath =
+      item.localPath &&
+      !satisfiedByTransform &&
+      path.extname(item.localPath).toLowerCase() === path.extname(item.filename).toLowerCase()
+        ? item.localPath
+        : undefined
 
     if (item.cacheEntry && !item.localPath) {
       validation.cachedButMissing.push(problem)
@@ -487,8 +504,8 @@ async function validateDeepCache(options: {
     if (item.localPath && !isPathInside(item.expectedLibraryPath, item.localPath)) {
       validation.wrongLibrary.push(problem)
     }
-    if (item.localPath && typeof item.expectedSize === 'number' && !satisfiedByTransform) {
-      const stats = await stat(item.localPath)
+    if (comparablePath && typeof item.expectedSize === 'number') {
+      const stats = await stat(comparablePath)
       if (stats.size !== item.expectedSize) {
         validation.sizeMismatches.push({
           ...problem,
@@ -496,8 +513,8 @@ async function validateDeepCache(options: {
         })
       }
     }
-    if (options.hash && item.localPath && item.expectedMd5 && !satisfiedByTransform) {
-      const actualMd5 = await md5File(item.localPath)
+    if (options.hash && comparablePath && item.expectedMd5) {
+      const actualMd5 = await md5File(comparablePath)
       if (actualMd5 !== item.expectedMd5) {
         validation.hashMismatches.push({
           ...problem,
