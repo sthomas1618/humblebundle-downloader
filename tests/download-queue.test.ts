@@ -1534,6 +1534,9 @@ describe('downloadQueue', () => {
     }
 
     try {
+      const folder = path.join(comicsPath, 'Image Comics', 'Saga')
+      await mkdir(folder, { recursive: true })
+      await writeFile(path.join(folder, 'saga_vol1.cbz'), 'cbz content')
       await mkdir(path.dirname(cachePath), { recursive: true })
       await writeFile(
         cachePath,
@@ -1542,24 +1545,21 @@ describe('downloadQueue', () => {
         })}\n`
       )
 
-      const summary = await downloadLibrary({
-        client,
-        config: resolveConfig({
-          defaultLibrary: 'comics',
-          cachePath,
-          failureReportPath,
-          purchaseKeys: ['order-1', 'order-2'],
-          libraries: {
-            comics: {
-              path: comicsPath,
-              layout: 'flat',
-              extInclude: ['cbz'],
-              formatPriority: ['cbz'],
-            },
+      const config = resolveConfig({
+        defaultLibrary: 'comics',
+        cachePath,
+        failureReportPath,
+        purchaseKeys: ['order-1', 'order-2'],
+        libraries: {
+          comics: {
+            path: comicsPath,
+            layout: 'flat',
+            extInclude: ['cbz'],
+            formatPriority: ['cbz'],
           },
-        }),
+        },
       })
-
+      const summary = await downloadLibrary({ client, config })
       expect(summary.queued).toBe(0)
       expect(summary.downloaded).toBe(0)
       expect(fetchCount).toBe(0)
@@ -1585,6 +1585,11 @@ describe('downloadQueue', () => {
           },
         },
       })
+      await rm(path.join(folder, 'saga_vol1.cbz'))
+      const restored = await downloadLibrary({ client, config })
+      expect(restored.downloaded).toBe(1)
+      expect(fetchCount).toBe(1)
+      expect(await readFile(path.join(folder, 'saga_vol1.cbz'), 'utf8')).toBe('cbz content')
     } finally {
       await rm(temporaryDirectory, { recursive: true, force: true })
     }

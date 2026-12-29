@@ -175,8 +175,8 @@ describe('PDF conversion safety', () => {
       updatedAt: 'now',
       orders: { one: { orderId: 'one', bundleTitle: 'Issue', updatedAt: 'now', products: [] } },
     }
-    const audit = path.join(root, 'audit.json')
-    async function preview() {
+    async function preview(report = 'case.json') {
+      const audit = path.join(root, report)
       const candidates = getPdfCbzEntries(cache).map(([cacheKey, entry]) => ({ cacheKey, entry }))
       await verifyLegacy(candidates, metadata, root, audit)
       return reconcileLegacy({
@@ -199,7 +199,7 @@ describe('PDF conversion safety', () => {
       expect(await preview()).toMatchObject({ held: 2 })
     }
     upper.cbzPath = root + '/nested/../issue.cbz'
-    await expect(preview()).rejects.toThrow(duplicate)
+    await expect(preview('normalized.json')).rejects.toThrow(duplicate)
   })
 
   it('resumes past missing files and recognizes native downloads by content, not name', async () => {
@@ -276,13 +276,24 @@ describe('PDF conversion safety', () => {
   const poppler = it.skipIf(!Bun.which('pdfinfo') || !Bun.which('pdftoppm'))
   async function metadataFor(source: string) {
     const download = {
+      cacheKey: 'one:' + path.basename(source),
+      platform: 'ebook',
       filename: path.basename(source),
       extension: path.extname(source).slice(1),
       md5: await fileDigest(source, 'md5'),
     }
     await writeFile(
       path.join(root, '.metadata.json'),
-      JSON.stringify({ version: 1, orders: { one: { products: [{ downloads: [download] }] } } })
+      JSON.stringify({
+        version: 1,
+        orders: {
+          one: {
+            orderId: 'one',
+            bundleTitle: 'Bundle',
+            products: [{ productTitle: 'Issue', downloads: [download] }],
+          },
+        },
+      })
     )
   }
 

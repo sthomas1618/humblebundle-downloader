@@ -1,10 +1,20 @@
-import { createWriteStream } from 'node:fs'
-import { access, copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
+import fs, {
+  access,
+  copyFile,
+  mkdir,
+  lstat,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 
 import { sessionHeaders, type ApiClient } from '../api/client'
 import type { AppConfig, ScanLibraryConfig } from '../config'
+import { FileChangedError, fileDigest, guardFile, moveExclusive } from '../utils/safe-files'
 import { buildFilenameAliases } from '../utils/filename'
 import {
   buildLibraryProductFolder,
@@ -203,86 +213,97 @@ function reportProgress(label: string, transferred: number, total?: number): voi
   }
 }
 
+async function localSize(destination: string): Promise<number | undefined> {
+  try {
+    const info = await lstat(destination)
+    if (!info.isFile()) throw new Error(`Expected a regular file: ${destination}`)
+    return info.size
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+}
+
 async function downloadToFile(
   item: DownloadItem,
-  showProgress: boolean
+  showProgress: boolean,
+  size: number | undefined,
+  checkDestination: (() => Promise<void>) | undefined
 ): Promise<{ bytesWritten: number; skipped?: boolean; lastModified?: string }> {
   const response = await fetch(item.url)
-  if (!response.ok) {
-    throw new Error(`Failed to download ${item.url}: ${response.status}`)
-  }
-
-  const total = response.headers.get('content-length')
-  const totalBytes = total ? Number.parseInt(total, 10) : undefined
-  const lastModified = response.headers.get('last-modified') ?? undefined
-  if (lastModified && item.cacheEntry?.urlLastModified === lastModified) {
-    return { bytesWritten: 0, skipped: true, lastModified }
-  }
-
-  const expectedBytes = item.expectedSize ?? totalBytes
-  const label = item.label ?? item.destination
-  const hash = item.expectedMd5 ? createHash('md5') : undefined
-  const temporaryDestination = `${item.destination}.part`
-
-  let written = 0
   const reader = response.body?.getReader()
-  if (!reader) {
-    throw new Error(`No response body for ${item.url}`)
-  }
-
-  let completed = false
+  const temporaryDestination = path.join(
+    path.dirname(item.destination),
+    `.hbd-${randomUUID()}.part`
+  )
+  let staged = false
   try {
+    if (!response.ok) throw new Error(`Failed to download ${item.url}: ${response.status}`)
+    const total = response.headers.get('content-length')
+    const totalBytes =
+      total && !response.headers.has('content-encoding') ? Number.parseInt(total, 10) : undefined
+    const expectedBytes = item.expectedSize ?? totalBytes
+    const lastModified = response.headers.get('last-modified') ?? undefined
+    if (
+      checkDestination &&
+      lastModified &&
+      item.cacheEntry?.urlLastModified === lastModified &&
+      (expectedBytes === undefined || size === expectedBytes) &&
+      (totalBytes === undefined || size === totalBytes) &&
+      (!item.expectedMd5 ||
+        (await fileDigest(item.destination, 'md5')) === item.expectedMd5.toLowerCase())
+    ) {
+      await checkDestination()
+      return { bytesWritten: 0, skipped: true, lastModified }
+    }
+    if (!reader) throw new Error(`No response body for ${item.url}`)
+    const hash = item.expectedMd5 ? createHash('md5') : undefined
     await mkdir(path.dirname(item.destination), { recursive: true })
-    const output = createWriteStream(temporaryDestination)
-
-    let isReading = true
-    while (isReading) {
-      const { done, value } = await reader.read()
-      if (done) {
-        isReading = false
-        continue
-      }
-
-      if (value) {
-        written += value.length
-        if (hash) {
-          hash.update(value)
+    const output = await fs.open(temporaryDestination, 'wx')
+    staged = true
+    let written = 0
+    try {
+      let chunk = await reader.read()
+      while (!chunk.done) {
+        const bytes = chunk.value
+        let offset = 0
+        while (offset < bytes.length) {
+          const { bytesWritten } = await output.write(bytes, offset, bytes.length - offset)
+          if (bytesWritten === 0) throw new Error('Download write made no progress')
+          offset += bytesWritten
         }
-        output.write(Buffer.from(value))
-        if (showProgress) {
-          reportProgress(label, written, totalBytes)
-        }
+        hash?.update(bytes)
+        written += bytes.length
+        if (showProgress) reportProgress(item.label ?? item.destination, written, totalBytes)
+        chunk = await reader.read()
       }
+      const info = await output.stat()
+      if (info.size !== written) throw new Error('Incomplete write to temporary download')
+    } finally {
+      await output.close()
     }
-
-    await new Promise<void>((resolve, reject) => {
-      output.end(() => resolve())
-      output.on('error', reject)
-    })
-
-    if (showProgress) {
-      process.stdout.write('\n')
+    if (showProgress) process.stdout.write('\n')
+    if (expectedBytes !== undefined && written !== expectedBytes) {
+      throw new Error(`Download size mismatch for ${item.url}: ${written}/${expectedBytes} bytes`)
     }
-
-    if (typeof expectedBytes === 'number' && written < expectedBytes) {
-      throw new Error(`Incomplete download for ${item.url}: ${written}/${expectedBytes} bytes`)
-    }
-
     if (hash) {
       const digest = hash.digest('hex')
-      if (digest !== item.expectedMd5) {
+      if (digest !== item.expectedMd5?.toLowerCase())
         throw new Error(`MD5 mismatch for ${item.url}: expected ${item.expectedMd5}, got ${digest}`)
-      }
     }
-
-    await rename(temporaryDestination, item.destination)
-    completed = true
-
+    if (checkDestination) {
+      await checkDestination()
+      await rename(temporaryDestination, item.destination)
+    } else {
+      await moveExclusive(temporaryDestination, item.destination)
+    }
+    staged = false
     return { bytesWritten: written, lastModified }
   } finally {
-    if (!completed) {
-      await rm(temporaryDestination, { force: true })
-    }
+    if (staged) await rm(temporaryDestination, { force: true })
+    await reader?.cancel().catch(() => {
+      /* A failed body may already be closed. */
+    })
   }
 }
 
@@ -293,11 +314,14 @@ async function downloadWithRetry(
   baseDelayMs = 1000
 ): Promise<DownloadResult> {
   let attempt = 0
+  // A retry must not adopt a new destination that appeared during the previous attempt.
+  const size = await localSize(item.destination)
+  const checkDestination = size === undefined ? undefined : await guardFile(item.destination)
 
   while (attempt < maxAttempts) {
     attempt += 1
     try {
-      const outcome = await downloadToFile(item, showProgress)
+      const outcome = await downloadToFile(item, showProgress, size, checkDestination)
       return {
         item,
         bytesWritten: outcome.bytesWritten,
@@ -306,7 +330,11 @@ async function downloadWithRetry(
         lastModified: outcome.lastModified,
       }
     } catch (error) {
-      if (attempt >= maxAttempts) {
+      if (
+        (error as NodeJS.ErrnoException).code === 'EEXIST' ||
+        error instanceof FileChangedError ||
+        attempt >= maxAttempts
+      ) {
         throw error
       }
       const delay = baseDelayMs * attempt
@@ -338,7 +366,7 @@ export function shouldDownloadExtension(
   const extension = filename.split('.').pop()?.toLowerCase() ?? ''
   if (config.extInclude && config.extInclude.length > 0) {
     const normalizedInclude = new Set(config.extInclude.map((value) => value.toLowerCase()))
-    return normalizedInclude.has(extension)
+    if (!normalizedInclude.has(extension)) return false
   }
   if (config.extExclude && config.extExclude.length > 0) {
     const normalizedExclude = new Set(config.extExclude.map((value) => value.toLowerCase()))
@@ -470,6 +498,8 @@ function getActiveDestinationLibrary(config: AppConfig): ScanLibraryConfig {
     configuredLibrary ?? {
       name: config.libraryName,
       path: config.libraryPath,
+      layout: config.layout,
+      archiveFormats: config.archiveFormats,
       platformInclude: config.platformInclude,
       extInclude: config.extInclude,
       extExclude: config.extExclude,
@@ -993,11 +1023,14 @@ function routeDownloadCandidate(
       candidateLibrary.specificity === winner.specificity
   )
 
+  const destination = config.destinationOverride
+    ? { ...winner.library, path: config.destinationOverride }
+    : winner.library
   return {
-    library: winner.library,
+    library: destination,
     routing: {
-      libraryName: winner.library.name,
-      libraryPath: winner.library.path,
+      libraryName: destination.name,
+      libraryPath: destination.path,
       tier: winner.tier,
       specificity: winner.specificity,
       firstRouteIndex: winner.firstRouteIndex,
@@ -1283,18 +1316,20 @@ export async function buildTroveDownloadItems(
 
       const cacheKey = `trove:${filename}`
       const cacheEntry = cache[cacheKey]
-      const uploadedAt = download.uploaded_at ?? download.timestamp ?? product.date_added ?? '0'
-      const md5 = download.md5 ?? 'UNKNOWN_MD5'
-      if (cacheEntry && !config.updateOnly) {
-        continue
-      }
+      const uploadedAt = download.uploaded_at ?? download.timestamp ?? product.date_added
+      const md5 = download.md5 || undefined
+      const destination = path.join(productFolder, filename)
+      const size = await localSize(destination)
       if (
         cacheEntry &&
-        config.updateOnly &&
-        (cacheEntry.uploadedAt === uploadedAt || cacheEntry.md5 === md5)
-      ) {
+        size !== undefined &&
+        (download.file_size === undefined || size === download.file_size) &&
+        (!config.updateOnly ||
+          (md5
+            ? cacheEntry.md5 === md5 && (await fileDigest(destination, 'md5')) === md5.toLowerCase()
+            : uploadedAt && uploadedAt !== '0' && cacheEntry.uploadedAt === uploadedAt))
+      )
         continue
-      }
 
       const sign = await signDownload(download.machine_name, filename)
       if (sign._errors === 'Unauthorized') {
@@ -1306,11 +1341,11 @@ export async function buildTroveDownloadItems(
 
       items.push({
         url: sign.signed_url,
-        destination: path.join(productFolder, filename),
+        destination,
+        expectedSize: download.file_size,
         label: filename,
         expectedMd5: md5,
         cacheKey,
-        cacheEntry,
         cacheUpdate: {
           uploadedAt,
           md5,
@@ -1597,7 +1632,11 @@ export async function downloadLibrary({
               for (const [localFilename, remoteFile] of Object.entries(manifest)) {
                 const cacheKey = `${orderId}:${gameName}:${localFilename}`
                 const cacheEntry = cache[cacheKey]
-                if (cacheEntry && !config.updateOnly) {
+                if (
+                  cacheEntry &&
+                  !config.updateOnly &&
+                  (await localSize(path.join(localFolder, localFilename))) !== undefined
+                ) {
                   continue
                 }
 
@@ -1652,7 +1691,7 @@ export async function downloadLibrary({
           const plannedFlatDownloadItem = flatCacheKey
             ? plannedFlatDownloadItems.get(flatCacheKey)
             : undefined
-          if (flatCacheKey && plannedFlatDownloadItem && !config.updateOnly) {
+          if (flatCacheKey && plannedFlatDownloadItem) {
             plannedFlatDownloadItem.additionalCacheKeys = [
               ...(plannedFlatDownloadItem.additionalCacheKeys ?? []),
               cacheKey,
@@ -1671,50 +1710,44 @@ export async function downloadLibrary({
             ]
             continue
           }
-          if (cacheEntry && !config.updateOnly) {
-            if (!cache[cacheKey]) {
-              cache[cacheKey] = cacheEntry
-            }
-            if (flatCacheKey) {
-              if (!cache[flatCacheKey]) {
-                cache[flatCacheKey] = cacheEntry
-              }
-              upsertFlatIndexEntry(
-                cache,
-                buildFlatIndexUpdate({
-                  flatCacheKey,
-                  library,
-                  bundleTitle,
-                  productTitle: product.human_name,
-                  filename: candidate.filename,
-                  cacheKey,
-                  canonicalPath:
-                    cache.flatIndex?.entries[flatCacheKey]?.canonicalPath ?? expectedDestination,
-                })
-              )
-            }
-            continue
-          }
-          const localPath = await findAuditFile(
-            await buildAuditCandidatePaths(
-              scanPaths,
-              bundleTitle,
-              product.human_name,
-              inferredBundleFolder?.path,
-              publisherFolderCandidates,
-              candidate.filename
-            ),
-            candidate.filename,
-            config,
-            localDirectoryIndex,
-            inferredBundleFolder,
-            routing.fallback ? undefined : library
+          const canonical = flatCacheKey
+            ? cache.flatIndex?.entries[flatCacheKey]?.canonicalPath
+            : undefined
+          const directPaths = [expectedDestination]
+          if (
+            canonical &&
+            isPathInside(library.path, canonical) &&
+            path.basename(canonical).toLowerCase() === candidate.filename.toLowerCase()
           )
-          if (localPath) {
+            directPaths.push(canonical)
+          const localPath =
+            (await findExistingPath(directPaths)) ??
+            (await findAuditFile(
+              await buildAuditCandidatePaths(
+                scanPaths,
+                bundleTitle,
+                product.human_name,
+                inferredBundleFolder?.path,
+                publisherFolderCandidates,
+                candidate.filename
+              ),
+              candidate.filename,
+              config,
+              localDirectoryIndex,
+              inferredBundleFolder,
+              routing.fallback ? undefined : library
+            ))
+          const transformEntry = localPath ? findPdfCbzEntryByCbzPath(cache, localPath) : undefined
+          const exactLocal =
+            localPath &&
+            path.basename(localPath) === candidate.filename &&
+            isPathInside(library.path, localPath)
+              ? localPath
+              : undefined
+          if (localPath && (!config.updateOnly || transformEntry || !exactLocal)) {
             locallySatisfied += 1
-            const transformEntry = findPdfCbzEntryByCbzPath(cache, localPath)
             if (!transformEntry) {
-              cache[cacheKey] = {
+              cache[cacheKey] = cacheEntry ?? {
                 urlLastModified: new Date().toUTCString(),
               }
             }
@@ -1737,7 +1770,7 @@ export async function downloadLibrary({
           }
           const item: DownloadItem = {
             url: candidate.url,
-            destination: expectedDestination,
+            destination: exactLocal ?? expectedDestination,
             label: candidate.filename,
             orderId,
             bundleTitle,
@@ -1755,7 +1788,7 @@ export async function downloadLibrary({
                     productTitle: product.human_name,
                     filename: candidate.filename,
                     cacheKey,
-                    canonicalPath: expectedDestination,
+                    canonicalPath: exactLocal ?? expectedDestination,
                   }),
                 ]
               : undefined,
@@ -1790,18 +1823,16 @@ export async function downloadLibrary({
                 plannedDownloadKey(expectedDestination))
               : plannedDownloadKey(expectedDestination)
           const plannedArchiveDownloadItem = plannedArchiveDownloadItems.get(archivePlanKey)
-          if (plannedArchiveDownloadItem && !config.updateOnly) {
+          if (plannedArchiveDownloadItem) {
             plannedArchiveDownloadItem.additionalCacheKeys = [
               ...(plannedArchiveDownloadItem.additionalCacheKeys ?? []),
               archiveCacheKey,
             ]
             continue
           }
-          if (cacheEntry && !config.updateOnly) {
-            continue
-          }
           const localPath = archiveDirectoryIndex
-            ? await findAuditFile(
+            ? ((await findExistingPath([expectedDestination])) ??
+              (await findAuditFile(
                 await buildAuditCandidatePaths(
                   [archiveLibrary.path],
                   bundleTitle,
@@ -1816,18 +1847,24 @@ export async function downloadLibrary({
                 undefined,
                 archiveLibrary,
                 { allowEquivalentFormats: false }
-              )
+              )))
             : undefined
-          if (localPath) {
+          const exactArchive =
+            localPath &&
+            path.basename(localPath) === candidate.filename &&
+            isPathInside(archiveLibrary.path, localPath)
+              ? localPath
+              : undefined
+          if (localPath && (!config.updateOnly || !exactArchive)) {
             locallySatisfied += 1
-            cache[archiveCacheKey] = {
+            cache[archiveCacheKey] = cacheEntry ?? {
               urlLastModified: new Date().toUTCString(),
             }
             continue
           }
           const item: DownloadItem = {
             url: candidate.url,
-            destination: expectedDestination,
+            destination: exactArchive ?? expectedDestination,
             label: candidate.filename,
             orderId,
             bundleTitle,
@@ -1863,10 +1900,14 @@ export async function downloadLibrary({
     }
 
     const cacheKey = result.item.cacheKey
-    if (cacheKey && !result.skipped && !result.error) {
-      successfulDownloads += 1
-      emitProgressChunk(onProgress, '.')
-      const cacheUpdate = result.item.cacheUpdate ?? {}
+    if (cacheKey && !result.error) {
+      if (!result.skipped) {
+        successfulDownloads += 1
+        emitProgressChunk(onProgress, '.')
+      }
+      const cacheUpdate = result.skipped
+        ? (result.item.cacheEntry ?? {})
+        : (result.item.cacheUpdate ?? {})
       const lastModified = result.lastModified ?? new Date().toUTCString()
       cache[cacheKey] = {
         ...cacheUpdate,
@@ -2556,17 +2597,58 @@ function getAuditWebDownloadFilenames(
   return filenames
 }
 
+// Remove only the audited order links. A flat product can still be owned by
+// purchases outside this invocation, even when the selected file is missing.
+function resetAuditScope(cache: CacheData, config: AppConfig, purchaseKeys: string[]) {
+  const orders = new Set(purchaseKeys)
+  const targeted = config.filteredSelection || config.hasConfiguredLibraries || config.troveOnly
+  const links = new Map<string, Set<string>>()
+  for (const [flatKey, entry] of Object.entries(cache.flatIndex?.entries ?? {})) {
+    for (const location of entry.bundleLocations) {
+      const keys = links.get(location.cacheKey) ?? new Set<string>()
+      keys.add(flatKey)
+      links.set(location.cacheKey, keys)
+    }
+  }
+  function forget(key: string) {
+    delete cache[key]
+    for (const flatKey of links.get(key) ?? []) {
+      const index = cache.flatIndex
+      const entry = index?.entries[flatKey]
+      if (!index || !entry) continue
+      entry.bundleLocations = entry.bundleLocations.filter((location) => location.cacheKey !== key)
+      if (entry.bundleLocations.length === 0) {
+        delete index.entries[flatKey]
+        delete cache[flatKey]
+      }
+    }
+  }
+  if (!targeted) {
+    for (const key of new Set([...Object.keys(cache), ...links.keys()])) {
+      if (
+        ['transforms', 'flatIndex'].includes(key) ||
+        key.startsWith('trove:') ||
+        key.startsWith('flat:')
+      )
+        continue
+      const order = key.replace(/^archive:/, '').split(':')[0]
+      if (!config.purchaseKeys?.length || orders.has(order)) forget(key)
+    }
+    if (!config.purchaseKeys?.length) {
+      for (const key of Object.keys(cache)) if (key.startsWith('flat:')) delete cache[key]
+      delete cache.flatIndex
+    }
+  }
+  return forget
+}
+
 export async function auditLibrary({
   client,
   config,
   onProgress,
 }: DownloadContext): Promise<AuditSummary> {
   emitProgress(onProgress, 'Loading existing cache...')
-  const existingCache = await loadCache(config.libraryPath, config.cachePath)
-  const cache: CacheData = {}
-  if (existingCache.transforms) {
-    Object.assign(cache, { transforms: existingCache.transforms })
-  }
+  const cache = await loadCache(config.libraryPath, config.cachePath)
   const metadata: MetadataData | undefined = config.troveOnly
     ? undefined
     : await loadMetadata(config.libraryPath, config.metadataPath)
@@ -2590,6 +2672,7 @@ export async function auditLibrary({
     throw new Error('Unable to determine purchase keys from the library page.')
   }
 
+  const forget = resetAuditScope(cache, config, purchaseKeys)
   const now = new Date().toUTCString()
   const summary: AuditSummary = {
     purchaseKeys: purchaseKeys.length,
@@ -2626,10 +2709,11 @@ export async function auditLibrary({
         }
 
         const cacheKey = `trove:${filename}`
+        forget(cacheKey)
         summary.candidatesConsidered += 1
         summary.selectedCandidates += 1
-        const uploadedAt = download.uploaded_at ?? download.timestamp ?? product.date_added ?? '0'
-        const md5 = download.md5 ?? 'UNKNOWN_MD5'
+        const uploadedAt = download.uploaded_at ?? download.timestamp ?? product.date_added
+        const md5 = download.md5 || undefined
         const localPath = await findAuditFile(
           [path.join(productFolder, filename)],
           filename,
@@ -2729,6 +2813,7 @@ export async function auditLibrary({
               const asmFilename = `${gameName}.html`
               const asmLocalFilename = `${gameName}.local.html`
               const asmCacheKey = `${orderId}:${asmFilename}`
+              forget(asmCacheKey)
               const asmPath = path.join(localFolder, asmFilename)
               if (await fileExists(asmPath)) {
                 const lastModified = config.offlineAudit
@@ -2759,6 +2844,7 @@ export async function auditLibrary({
 
               for (const [localFilename, remoteFile] of Object.entries(manifest)) {
                 const cacheKey = `${orderId}:${gameName}:${localFilename}`
+                forget(cacheKey)
                 const localPath = await findAuditFile(
                   [path.join(localFolder, localFilename)],
                   localFilename,
@@ -2802,6 +2888,7 @@ export async function auditLibrary({
         for (const { candidate, library, routing } of selectedCandidates) {
           const cacheKey = `${orderId}:${candidate.filename}`
           const flatCacheKey = buildFlatCacheKey(library, product.human_name, candidate.filename)
+          forget(cacheKey)
           const localPath = await findAuditFile(
             await buildAuditCandidatePaths(
               scanPaths,
@@ -2845,6 +2932,7 @@ export async function auditLibrary({
           }
         }
         for (const { candidate, archiveLibrary, archiveCacheKey } of archiveCandidates) {
+          forget(archiveCacheKey)
           const localPath = archiveDirectoryIndex
             ? await findAuditFile(
                 await buildAuditCandidatePaths(
