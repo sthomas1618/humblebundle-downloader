@@ -9,6 +9,7 @@ import {
   selectRoutedDownloadCandidates,
   shouldDownloadExtension,
 } from '../src/download/downloader'
+import { getExtension, ranksAtLeastAsHigh } from '../src/utils/filename'
 
 function mediaRoutingConfig() {
   return resolveConfig({
@@ -77,6 +78,29 @@ function mediaRoutingConfig() {
     },
   })
 }
+
+describe('shared format ranking', () => {
+  it('keeps catalog extension parsing consistent for unusual filenames', () => {
+    expect(getExtension('Story.Vol.1.CBZ')).toBe('cbz')
+    expect(getExtension('.EPUB')).toBe('epub')
+    expect(getExtension('README')).toBe('readme')
+    expect(getExtension('Story.')).toBe('')
+  })
+
+  it('uses the first occurrence in the configured priority order', () => {
+    const priority = ['epub', 'pdf', 'epub']
+    expect(ranksAtLeastAsHigh('epub', 'pdf', priority)).toBe(true)
+    expect(ranksAtLeastAsHigh('pdf', 'epub', priority)).toBe(false)
+    expect(ranksAtLeastAsHigh('pdf', 'pdf', priority)).toBe(true)
+  })
+
+  it('does not assign an implicit rank to unlisted formats', () => {
+    expect(ranksAtLeastAsHigh('epub', 'pdf')).toBe(false)
+    expect(ranksAtLeastAsHigh('epub', 'pdf', ['epub'])).toBe(false)
+    expect(ranksAtLeastAsHigh('epub', 'pdf', ['pdf'])).toBe(false)
+    expect(ranksAtLeastAsHigh('pdf', 'pdf', [])).toBe(false)
+  })
+})
 
 describe('format priority selection', () => {
   it('returns all candidates when no priority is set', () => {

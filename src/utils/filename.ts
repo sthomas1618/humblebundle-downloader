@@ -1,3 +1,18 @@
+// Catalog matching historically treats a dotless filename as its own extension.
+export function getExtension(filename: string): string {
+  return filename.split('.').pop()?.toLowerCase() ?? ''
+}
+
+export function ranksAtLeastAsHigh(
+  localExtension: string,
+  requestedExtension: string,
+  priority: readonly string[] = []
+): boolean {
+  const localRank = priority.indexOf(localExtension)
+  const requestedRank = priority.indexOf(requestedExtension)
+  return localRank !== -1 && requestedRank !== -1 && localRank <= requestedRank
+}
+
 export function stripExtension(filename: string): string {
   return filename.replace(/\.[^.]+$/, '')
 }

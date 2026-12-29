@@ -15,7 +15,7 @@ import path from 'node:path'
 import { sessionHeaders, type ApiClient } from '../api/client'
 import type { AppConfig, ScanLibraryConfig } from '../config'
 import { FileChangedError, fileDigest, guardFile, moveExclusive } from '../utils/safe-files'
-import { buildFilenameAliases } from '../utils/filename'
+import { buildFilenameAliases, getExtension, ranksAtLeastAsHigh } from '../utils/filename'
 import {
   buildLibraryProductFolder,
   buildProductFolder,
@@ -363,7 +363,7 @@ export function shouldDownloadExtension(
   filename: string,
   config: Pick<AppConfig | ScanLibraryConfig, 'extInclude' | 'extExclude'>
 ): boolean {
-  const extension = filename.split('.').pop()?.toLowerCase() ?? ''
+  const extension = getExtension(filename)
   if (config.extInclude && config.extInclude.length > 0) {
     const normalizedInclude = new Set(config.extInclude.map((value) => value.toLowerCase()))
     if (!normalizedInclude.has(extension)) return false
@@ -373,10 +373,6 @@ export function shouldDownloadExtension(
     return !normalizedExclude.has(extension)
   }
   return true
-}
-
-function getExtension(filename: string): string {
-  return filename.split('.').pop()?.toLowerCase() ?? ''
 }
 
 function flatCacheLibraryKey(library: ScanLibraryConfig): string {
@@ -2469,16 +2465,6 @@ export async function findAuditFile(
   )
 }
 
-function getFormatPreferenceRank(
-  filename: string,
-  config: Pick<AppConfig | ScanLibraryConfig, 'formatPriority'>
-): number {
-  const priority = config.formatPriority ?? []
-  const extension = getExtension(filename)
-  const index = priority.indexOf(extension)
-  return index === -1 ? priority.length : index
-}
-
 function canLocalFormatSatisfyRemote(
   remoteFilename: string,
   localPath: string,
@@ -2505,15 +2491,7 @@ function canLocalFormatSatisfyRemote(
   }
 
   const prioritySource = formatConfig ?? localConfig
-  const priority = prioritySource.formatPriority ?? []
-  if (!priority.includes(localExtension) || !priority.includes(remoteExtension)) {
-    return false
-  }
-
-  return (
-    getFormatPreferenceRank(path.basename(localPath), prioritySource) <=
-    getFormatPreferenceRank(remoteFilename, prioritySource)
-  )
+  return ranksAtLeastAsHigh(localExtension, remoteExtension, prioritySource.formatPriority)
 }
 
 export function inferBundleFolder(
