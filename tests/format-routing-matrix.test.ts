@@ -87,6 +87,58 @@ describe('format selection across routed commands', () => {
 })
 
 describe('local format satisfaction', () => {
+  for (const alternate of ['epub', 'mobi']) {
+    it('checks alias ambiguity after filtering an additional ' + alternate, async () => {
+      await withLibraryScenario(
+        {
+          orders: orders('Bundle', 'pdf'),
+          libraries: { books: libraries.books },
+          files: {
+            'Books/Bundle/Story/story.epub': 'first edition',
+            ['Books/Bundle/Story/story_ebook.' + alternate]: 'second edition',
+          },
+        },
+        async (library) => {
+          const ambiguous = alternate === 'epub'
+          const audit = await library.audit({ offlineAudit: true })
+          expect(audit.result.matchedFiles).toBe(ambiguous ? 0 : 1)
+          const doctor = await library.doctor({ deep: true })
+          expect(doctor.result.deepCache?.notDownloadedYet).toHaveLength(ambiguous ? 1 : 0)
+          const download = await library.download()
+          expect(download.result.downloaded).toBe(ambiguous ? 1 : 0)
+        }
+      )
+    })
+  }
+
+  it('prefers an exact PDF over an acceptable EPUB in the same directory', async () => {
+    const pdf = 'Books/Bundle/Story/story.pdf'
+    const epub = 'Books/Bundle/Story/story.epub'
+    await withLibraryScenario(
+      {
+        orders: orders('Bundle', 'pdf'),
+        libraries: { books: libraries.books },
+        files: { [epub]: 'preferred local edition', [pdf]: 'bad' },
+      },
+      async (library) => {
+        const audit = await library.audit({ offlineAudit: true })
+        expect(audit.result.matchedFiles).toBe(1)
+        const doctor = await library.doctor({ hash: true })
+        expect(doctor.result.deepCache?.hashMismatches).toMatchObject([
+          { localPath: library.resolve(pdf) },
+        ])
+        const organize = await library.organize({ canonical: true })
+        expect(organize.result.actions.map((action) => action.sourcePath)).toEqual([
+          library.resolve(pdf),
+        ])
+        const update = await library.download({ updateOnly: true })
+        expect(update.result.downloaded).toBe(1)
+        expect(update.after.files[pdf]).not.toBe(audit.before.files[pdf])
+        expect(update.after.files[epub]).toBe(audit.before.files[epub])
+      }
+    )
+  })
+
   for (const [rank, extension, accepted] of [
     ['exact', 'pdf', true],
     ['higher', 'epub', true],
@@ -162,6 +214,34 @@ describe('local format satisfaction', () => {
 })
 
 describe('archive selection', () => {
+  it('does not count an archived EPUB as a missing PDF alternate', async () => {
+    const epub = 'Archive/Books/Bundle/Story/story.epub'
+    const pdf = 'Archive/Books/Bundle/Story/story.pdf'
+    const key = 'archive:first:story.pdf'
+    await withLibraryScenario(
+      {
+        orders: orders('Bundle', 'epub', 'pdf'),
+        libraries: { books: { ...libraries.books, archiveFormats: ['pdf'] } },
+        archiveRoot: 'Archive',
+        files: { 'Books/Bundle/Story/story.epub': 'edition epub', [epub]: 'second EPUB' },
+      },
+      async (library) => {
+        const audit = await library.audit({ offlineAudit: true })
+        expect(audit.result).toMatchObject({ selectedCandidates: 2, matchedFiles: 1 })
+        expect(audit.after.cache[key]).toBeUndefined()
+        const doctor = await library.doctor({ deep: true })
+        expect(doctor.result.deepCache?.notDownloadedYet).toMatchObject([{ cacheKey: key }])
+        const download = await library.download()
+        expect(download.result.downloaded).toBe(1)
+        expect(download.after.files[pdf]).toBeDefined()
+        expect(download.after.files[epub]).toBe(audit.before.files[epub])
+        const repeat = await library.audit({ offlineAudit: true })
+        expect(repeat.result.matchedFiles).toBe(2)
+        expect(repeat.after.cache[key]).toBeDefined()
+      }
+    )
+  })
+
   it('skips the primary extension and archives the next available choice', async () => {
     await withLibraryScenario(
       {

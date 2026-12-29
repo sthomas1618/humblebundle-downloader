@@ -16,11 +16,10 @@ import {
 import type { AppConfig, ConflictResolutionMode, ScanLibraryConfig } from '../config'
 import { FLAT_CONFLICT_RESOLUTION_DEFAULT, markConfigLibrariesFlat } from '../config'
 import {
-  buildAuditCandidatePaths,
   buildLocalDirectoryIndex,
   buildFlatCacheKey,
   buildPublisherMediaScores,
-  findAuditFile,
+  findLocalCandidate,
   getScanPaths,
   inferBundleFolder,
   selectRoutedDownloadCandidates,
@@ -1214,22 +1213,17 @@ async function planOrganizeAction({
 }): Promise<OrganizeAction | undefined> {
   const { candidate, library } = routedCandidate
   const destinationLibrary = flat ? { ...library, layout: 'flat' as const } : library
-  const auditCandidatePaths = await buildAuditCandidatePaths(
-    scanPaths,
-    bundleTitle,
-    productTitle,
-    inferredBundleFolder?.path,
-    publisherFolderCandidates,
-    candidate.filename
-  )
-  const sourcePath = await findAuditFile(
-    auditCandidatePaths,
-    candidate.filename,
-    config,
-    localDirectoryIndex,
-    inferredBundleFolder,
-    routedCandidate.routing.fallback ? undefined : library,
-    { allowEquivalentFormats: !requireSameExtension, allowGlobalAliasMatches: canonical }
+  const { paths: auditCandidatePaths, localPath: sourcePath } = await findLocalCandidate(
+    { bundleTitle, productTitle, publisherFolderCandidates },
+    routedCandidate,
+    {
+      config,
+      scanPaths,
+      localDirectoryIndex,
+      inferredBundleFolder,
+      allowEquivalentFormats: !requireSameExtension,
+      allowGlobalAliasMatches: canonical,
+    }
   )
 
   if (
