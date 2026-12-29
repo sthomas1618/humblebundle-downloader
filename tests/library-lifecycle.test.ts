@@ -215,7 +215,8 @@ describe('cross-command library lifecycles', () => {
       async (library) => {
         const audit = await library.audit()
         expect(audit.result.selectedCandidates).toBe(1)
-        // Whether audit should also create a native download association remains open.
+        expect(audit.after.cache[primaryKey]).toBeUndefined()
+        expect(audit.requests.some((request) => request.startsWith('HEAD '))).toBe(false)
         const update = await library.download({ updateOnly: true })
         expect(update.result).toMatchObject({ locallySatisfied: 1, failed: 0 })
         expect(transfers(update.requests)).toEqual([])

@@ -48,18 +48,17 @@ and examples of running real command functions against an offline catalog.
 
 ### Phase 6B.4: File identity findings
 
-Run `bun test tests/file-identity.test.ts --todo` to include the three pending
-cases. They describe proposed behavior, not a contract for the current bugs:
+The [file identity tests](../tests/file-identity.test.ts) distinguish local
+satisfaction, byte validation and permission to overwrite:
 
-- Doctor reports both size and hash mismatches for an accepted EPUB when the
-  catalog only offers a PDF. Those validators describe the PDF, not the EPUB.
-- Offline audit adds a native CBZ cache entry for a tracked conversion at the
-  same path. Download skips that entry. Decide what the entry represents before
-  making the two commands agree.
-- A failed conversion record suppresses hash validation of a later same-path
-  CBZ, even when the bytes differ from the native edition.
+- Doctor compares publisher size and MD5 only for the same format. An accepted
+  EPUB is not a copy of the PDF. Missing-file and routing checks still apply.
+- Audit counts tracked conversions as matches without creating ordinary download
+  or flat-index associations. Reconciled native editions remain native.
+- A failed conversion alone cannot exempt a later CBZ from validation. With
+  `--hash`, a matching recorded SHA-256 identifies a prior output left by a
+  failed retry. Checking a file does not authorize replacing it.
 
-The active tests cover native corruption, generated files and local substitutes.
 Canonical organization can keep the local filename and return early, so an
 unchanged path alone does not establish that a CBZ came from the selected PDF.
 
@@ -84,21 +83,12 @@ These are code-review findings to reproduce before changing behavior. Record
 current results separately from proposed fixes. Do not turn a suspected defect
 into a permanent contract just because a characterization test captures it.
 
-1. **Audit and conversion associations.** In [the downloader](../src/download/downloader.ts),
-   `downloadLibrary` skips ordinary cache and flat-index writes for a tracked
-   transform. `auditLibrary` writes those associations after a local match without
-   the same check. Run both against a converted CBZ sharing a native filename.
-   Should the cache represent local satisfaction, remote identity, or both separately?
-2. **Doctor and byte identity.** [Deep validation](../src/doctor/doctor.ts) skips
-   size and hash comparisons for tracked transforms but not explicitly for other
-   equivalent formats. Test the EPUB-for-PDF case with deliberately different
-   sizes and hashes. Distinguish substitution from corruption.
-3. **Transform ownership.** [Organization](../src/organize/organize.ts) checks
+1. **Transform ownership.** [Organization](../src/organize/organize.ts) checks
    the source relationship in its extension-conflict branch. Download and deep
    inspection look up a transform by output path. Test unrelated PDFs with the
    same stem, including a failed record with a subsequently created CBZ. Which
    decisions require a proven source relationship?
-4. **Ranking versus permission.** Compare `getFormatPreferenceRank` in
+2. **Ranking versus permission.** Compare `getFormatPreferenceRank` in
    [download](../src/download/downloader.ts) with `formatRank` in
    [cleanup](../src/cleanup/cleanup.ts). Test equal, higher, lower and unranked
    extensions. Share the ordering calculation only after confirming parity;

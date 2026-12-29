@@ -2908,6 +2908,10 @@ export async function auditLibrary({
             continue
           }
           summary.matchedFiles += 1
+          // A tracked conversion satisfies the selection without identifying a native download.
+          if (getExtension(localPath) === 'cbz' && findPdfCbzEntryByCbzPath(cache, localPath)) {
+            continue
+          }
           const lastModified = config.offlineAudit
             ? undefined
             : await fetchLastModified(client, candidate.url)
