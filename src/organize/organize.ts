@@ -1,5 +1,6 @@
 import { access, mkdir, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { getExtension } from '../utils/filename'
 import {
   guardFile,
   moveExclusive,
@@ -165,10 +166,6 @@ function samePath(left: string, right: string): boolean {
 
 function samePathExact(left: string, right: string): boolean {
   return path.resolve(left) === path.resolve(right)
-}
-
-function getExtension(filename: string): string {
-  return filename.split('.').pop()?.toLowerCase() ?? ''
 }
 
 function configWithFlatOverride(config: AppConfig, forceFlat: boolean): AppConfig {

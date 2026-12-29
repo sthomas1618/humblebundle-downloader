@@ -77,6 +77,18 @@ left on disk. A shared final count alone can hide different decisions.
 | PDF in another scan root; destination missing.                                        | Discovery can report presence, doctor can report wrong placement, and organize can propose a move. Update must not overwrite the out-of-library copy. |
 | Native CBZ, trusted render, legacy extraction and staged recovery with similar names. | Test all four independently. Only the trusted render can qualify for automatic repair. No preference setting authorizes replacing a native file.      |
 
+## Phase 6C.1: Format ranking
+
+[Catalog extension parsing and ranking](../src/utils/filename.ts) are shared.
+Download and cleanup accept exact extensions even when unranked. For different
+extensions, `ranksAtLeastAsHigh` requires both to be listed and compares their
+first positions. The caller chooses the relevant library and decides whether
+substitution is allowed. Archive matching stays exact, and the legacy
+EPUB/MOBI-for-PDF exception does not apply to cleanup.
+
+See the [ranking tests](../tests/format-priority.test.ts) and the
+[cross-command matrix](../tests/format-routing-matrix.test.ts).
+
 ## Open questions, not policy
 
 These are code-review findings to reproduce before changing behavior. Record
@@ -88,8 +100,3 @@ into a permanent contract just because a characterization test captures it.
    inspection look up a transform by output path. Test unrelated PDFs with the
    same stem, including a failed record with a subsequently created CBZ. Which
    decisions require a proven source relationship?
-2. **Ranking versus permission.** Compare `getFormatPreferenceRank` in
-   [download](../src/download/downloader.ts) with `formatRank` in
-   [cleanup](../src/cleanup/cleanup.ts). Test equal, higher, lower and unranked
-   extensions. Share the ordering calculation only after confirming parity;
-   whether substitution is allowed belongs to the operation.

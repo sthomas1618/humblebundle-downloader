@@ -2,6 +2,7 @@ import path from 'node:path'
 import { isRecord, readState, writeState } from './state'
 
 import type { OrderResponse } from '../api/client'
+import { getExtension } from '../utils/filename'
 
 export type MetadataDownload = {
   cacheKey: string
@@ -44,10 +45,6 @@ function getFilenameFromUrl(url: string): string {
   const withoutQuery = url.split('?')[0] ?? url
   const parts = withoutQuery.split('/')
   return parts.at(-1) ?? url
-}
-
-function getExtension(filename: string): string {
-  return filename.split('.').pop()?.toLowerCase() ?? ''
 }
 
 function normalizeMetadata(data: unknown): MetadataData {

@@ -5,7 +5,12 @@ import { guardFile, moveExclusive, sameFileContent } from '../utils/safe-files'
 import type { AppConfig, ScanLibraryConfig } from '../config'
 import { selectRoutedDownloadCandidates } from '../download/downloader'
 import { loadMetadata, type MetadataDownload, type MetadataOrder } from '../download/metadata'
-import { buildFilenameAliases, normalizeFilenameStem } from '../utils/filename'
+import {
+  buildFilenameAliases,
+  getExtension,
+  normalizeFilenameStem,
+  ranksAtLeastAsHigh,
+} from '../utils/filename'
 import { buildProductFolder, cleanName, hasSimilarTitle } from '../utils/fs'
 
 export type CleanupActionStatus =
@@ -218,10 +223,6 @@ function fileKey(file: Pick<FileSnapshot, 'name' | 'size'>): string {
   return `${file.name.toLowerCase()}|${file.size}`
 }
 
-function fileExtension(filename: string): string {
-  return filename.split('.').pop()?.toLowerCase() ?? ''
-}
-
 function isAllCapsFolderName(name: string): boolean {
   const letters = [...name].filter((char) => /\p{Letter}/u.test(char))
   return letters.length > 0 && letters.every((char) => char === char.toUpperCase())
@@ -232,29 +233,18 @@ function aliasesOverlap(left: string[], right: string[]): boolean {
   return right.some((alias) => leftAliases.has(alias))
 }
 
-function formatRank(filename: string, config: Pick<ScanLibraryConfig, 'formatPriority'>): number {
-  const priority = config.formatPriority ?? []
-  const index = priority.indexOf(fileExtension(filename))
-  return index === -1 ? priority.length : index
-}
-
 function canLegacyFormatSatisfyMetadata(
   file: FileSnapshot,
   download: MetadataDownload,
   library: ScanLibraryConfig
 ): boolean {
-  const localExtension = fileExtension(file.name)
-  const metadataExtension = fileExtension(download.filename)
+  const localExtension = getExtension(file.name)
+  const metadataExtension = getExtension(download.filename)
   if (localExtension === metadataExtension) {
     return true
   }
 
-  const priority = library.formatPriority ?? []
-  if (!priority.includes(localExtension) || !priority.includes(metadataExtension)) {
-    return false
-  }
-
-  return formatRank(file.name, library) <= formatRank(download.filename, library)
+  return ranksAtLeastAsHigh(localExtension, metadataExtension, library.formatPriority)
 }
 
 function productTitleMatchesFile(productTitle: string, file: FileSnapshot): boolean {
@@ -783,7 +773,7 @@ async function planLegacyFolderActions(
             fileMatch.productTitle
           ),
           fileMatch.preserveLocalName ||
-            fileExtension(file.name) !== fileExtension(fileMatch.download.filename)
+            getExtension(file.name) !== getExtension(fileMatch.download.filename)
             ? file.name
             : fileMatch.download.filename
         )
