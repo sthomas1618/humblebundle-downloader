@@ -3,12 +3,9 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { Command } from 'commander'
 
-import {
-  registerPdf2CbzCommand,
-  pdf2cbzCommandTestUtils as utils,
-} from '../src/cli/commands/pdf2cbz'
+import { pdf2cbzCommandTestUtils as utils } from '../src/cli/commands/pdf2cbz'
+import { comic, runPdf2Cbz as run } from './helpers/pdf'
 import {
   getPdfCbzEntries,
   loadCache,
@@ -20,48 +17,6 @@ import { fileDigest, FileChangedError, guardFile } from '../src/utils/safe-files
 import { verifyLegacy } from '../src/tools/verify-legacy'
 import { checkRecoveryCopy, reconcileLegacy } from '../src/tools/reconcile-legacy'
 import { loadMetadata } from '../src/download/metadata'
-
-function stream(data: string, attributes = '') {
-  return `<< ${attributes} /Length ${data.length} >>\nstream\n${data}\nendstream`
-}
-
-// One tiny logo over vector art and text, or two logos on page one and none on page two.
-function comic(twoPages = false) {
-  const logo = 'q 1 0 0 1 5 5 cm /Logo Do Q'
-  const art = '0 0 1 rg 0 0 72 72 re f BT /F 10 Tf 5 25 Td 1 g (Hello) Tj ET'
-  const page =
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Logo 5 0 R >> /Font << /F 6 0 R >> >>'
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    twoPages
-      ? '<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>'
-      : '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    page + ' /Contents 4 0 R >>',
-    stream([art, logo, twoPages ? logo : ''].join('\n')),
-    stream(
-      'x',
-      '/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8'
-    ),
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-  ]
-  if (twoPages) objects.push(page + ' /Contents 8 0 R >>', stream(art))
-  let pdf = '%PDF-1.4\n'
-  let xref = '0000000000 65535 f \n'
-  for (const [index, object] of objects.entries()) {
-    xref += String(pdf.length).padStart(10, '0') + ' 00000 n \n'
-    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`
-  }
-  return (
-    pdf +
-    `xref\n0 ${objects.length + 1}\n${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`
-  )
-}
-
-async function run(...commandArguments: string[]) {
-  const program = new Command().exitOverride()
-  registerPdf2CbzCommand(program)
-  await program.parseAsync(['pdf2cbz', ...commandArguments], { from: 'user' })
-}
 
 describe('PDF conversion safety', () => {
   let root: string, pdf: string, cbz: string
