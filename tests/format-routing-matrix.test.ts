@@ -277,6 +277,56 @@ describe('local format satisfaction', () => {
 })
 
 describe('archive selection', () => {
+  for (const layout of ['flat', 'bundle'] as const) {
+    it(`plans the same ${layout} primary and archive paths in doctor and download`, async () => {
+      const bundle = 'Comics Bundle by IDW Publishing'
+      const primary =
+        layout === 'flat' ? 'Comics/IDW/Story/story.cbz' : `Comics/${bundle}/Story/story.cbz`
+      const archive =
+        layout === 'flat'
+          ? 'Archive/Comics/IDW Publishing/Story/story.pdf'
+          : `Archive/Comics/${bundle}/Story/story.pdf`
+      await withLibraryScenario(
+        {
+          orders: orders(bundle, 'epub', 'pdf', 'cbz'),
+          libraries: {
+            ...libraries,
+            comics: { ...libraries.comics, layout, archiveFormats: ['pdf', 'epub'] },
+          },
+          routes,
+          archiveRoot: 'Archive',
+          files: {
+            'Comics/IDW/Other/other.cbz': 'unrelated',
+            'Archive/Comics/IDW Publishing/Other/other.pdf': 'unrelated',
+          },
+        },
+        async (library) => {
+          const before = await library.doctor({ deep: true })
+          expect(before.result.deepCache?.notDownloadedYet).toMatchObject([
+            { cacheKey: 'first:story.cbz', expectedPath: library.resolve(primary) },
+            { cacheKey: 'archive:first:story.pdf', expectedPath: library.resolve(archive) },
+          ])
+          const download = await library.download()
+          expect(download.result).toMatchObject({ downloaded: 2, failed: 0 })
+          expect(download.after.files[primary]).toBeDefined()
+          expect(download.after.files[archive]).toBeDefined()
+          const audit = await library.audit({ offlineAudit: true })
+          expect(audit.result).toMatchObject({ selectedCandidates: 2, matchedFiles: 2 })
+          expect(audit.after.cache['first:story.cbz']).toBeDefined()
+          expect(audit.after.cache['archive:first:story.pdf']).toBeDefined()
+          const after = await library.doctor({ hash: true })
+          expect(after.result.deepCache).toMatchObject({
+            selectedCandidates: 2,
+            notDownloadedYet: [],
+            cachedButMissing: [],
+            wrongLibrary: [],
+            hashMismatches: [],
+          })
+        }
+      )
+    })
+  }
+
   it('does not count an archived EPUB as a missing PDF alternate', async () => {
     const epub = 'Archive/Books/Bundle/Story/story.epub'
     const pdf = 'Archive/Books/Bundle/Story/story.pdf'
