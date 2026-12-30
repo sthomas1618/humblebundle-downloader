@@ -149,3 +149,50 @@ primary flat index.
   inference and action eligibility checks.
 - See [library lifecycles](../tests/library-lifecycle.test.ts) and
   [scoped recovery](../tests/recovery-scope.test.ts).
+
+## Phase 6C.5: Remaining decisions
+
+Reviewed at `fa7e0d5`. Sharing a selector does not guarantee that callers
+provide it with the same evidence.
+
+### Resolved: publisher evidence in legacy cleanup
+
+[Cleanup](../src/cleanup/cleanup.ts) now passes known publisher folders and
+publisher media scores to the shared router, as download, deep inspection and
+[organize](../src/organize/organize.ts) do. It still routes one saved download
+at a time and retains its own size, ambiguity and conflict safeguards.
+
+Reproduced with the [offline scenario harness](../tests/helpers/library-scenario.ts):
+
+1. Configure Books (default) and Comics, each with an EPUB extension route,
+   Books first. Seed metadata for both orders below.
+2. In `Humble Comics Bundle: Long Run by Fictional Press`, include
+   `Space Adventure Issue 1` with `issue1.pdf`.
+3. In `Reference Bundle by Fictional Press`, include `Ambiguous` with
+   `ambiguous.epub`. Place its catalog bytes at `Books/REFERENCE/ambiguous.epub`.
+4. Deep doctor for the second purchase routes it to Comics. Canonical organize
+   and legacy cleanup both propose Comics. Previously, cleanup proposed Books.
+
+The [routing matrix](../tests/format-routing-matrix.test.ts) compares preview
+destinations and verifies the applied move. When the comics history belongs
+to an unrelated publisher, the EPUB stays in Books.
+
+### Refactor priorities
+
+- **Share media facts.** The downloader and organizer duplicate
+  `getLibraryMedia`, `mediaScoreFromSignal`, and positive, unique highest-score
+  selection. Extract those rules together. Keep organize's extra weighting
+  for canonical duplicate decisions separate.
+- **Share product planning.** Download, audit and deep inspection repeat the
+  primary-then-archive selection sequence. Download and inspection also repeat
+  expected destination construction. Share those steps, with tests comparing
+  doctor paths to actual flat primary and archive destinations. Keep audit
+  counters, non-web downloads, network requests and writes in their callers.
+- **Defer path and scan unification.** Cleanup folds case when deduplicating
+  roots; download uses exact strings. Organize infers bundle folders from all
+  saved filenames, while remote commands use eligible web filenames. Do not
+  silently change these scopes or apply one case policy across platforms.
+
+Stop after the routing decision and bounded extractions. The remaining
+operation-specific matching, conflict handling and write permissions do not
+justify a single command pipeline.

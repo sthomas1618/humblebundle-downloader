@@ -3,7 +3,11 @@ import path from 'node:path'
 import { guardFile, moveExclusive, sameFileContent } from '../utils/safe-files'
 
 import type { AppConfig, ScanLibraryConfig } from '../config'
-import { selectRoutedDownloadCandidates } from '../download/downloader'
+import {
+  buildPublisherMediaScores,
+  selectRoutedDownloadCandidates,
+  type MediaScore,
+} from '../download/downloader'
 import { loadMetadata, type MetadataDownload, type MetadataOrder } from '../download/metadata'
 import {
   buildFilenameAliases,
@@ -11,7 +15,12 @@ import {
   normalizeFilenameStem,
   ranksAtLeastAsHigh,
 } from '../utils/filename'
-import { buildProductFolder, cleanName, hasSimilarTitle } from '../utils/fs'
+import {
+  buildProductFolder,
+  cleanName,
+  collectPublisherFolderCandidates,
+  hasSimilarTitle,
+} from '../utils/fs'
 
 export type CleanupActionStatus =
   'would-remove' | 'removed' | 'would-move' | 'moved' | 'review' | 'skipped' | 'conflict'
@@ -313,9 +322,15 @@ function metadataDownloadMatchesFile(
   }
 }
 
+type LegacyRoutingContext = {
+  config: AppConfig
+  rootPath: string
+  publisherFolderCandidates: string[]
+  publisherMediaScores: Map<string, MediaScore>
+}
+
 function routedLibraryForDownload(
-  config: AppConfig,
-  rootPath: string,
+  { config, rootPath, publisherFolderCandidates, publisherMediaScores }: LegacyRoutingContext,
   order: MetadataOrder,
   productTitle: string,
   download: MetadataDownload
@@ -335,14 +350,15 @@ function routedLibraryForDownload(
       {
         bundleTitle: order.bundleTitle,
         productTitle,
+        publisherFolderCandidates,
+        publisherMediaScores,
       }
     )[0]?.library ?? libraryForRoot(config, rootPath)
   )
 }
 
 function findBestFileMatch(
-  config: AppConfig,
-  rootPath: string,
+  routing: LegacyRoutingContext,
   order: MetadataOrder,
   file: FileSnapshot
 ): LegacyDownloadMatch | undefined {
@@ -350,13 +366,7 @@ function findBestFileMatch(
 
   for (const product of order.products) {
     for (const download of product.downloads) {
-      const library = routedLibraryForDownload(
-        config,
-        rootPath,
-        order,
-        product.productTitle,
-        download
-      )
+      const library = routedLibraryForDownload(routing, order, product.productTitle, download)
       const match = metadataDownloadMatchesFile(file, product.productTitle, download, library)
       if (!match) {
         continue
@@ -618,8 +628,7 @@ async function planDuplicateDirectoryActions(
 }
 
 function scoreLegacyOrder(
-  config: AppConfig,
-  rootPath: string,
+  routing: LegacyRoutingContext,
   order: MetadataOrder,
   legacyFolder: TopLevelDirectorySnapshot
 ): LegacyOrderMatch {
@@ -629,7 +638,7 @@ function scoreLegacyOrder(
   let sizeMatches = 0
 
   for (const file of legacyFolder.files) {
-    const match = findBestFileMatch(config, rootPath, order, file)
+    const match = findBestFileMatch(routing, order, file)
     if (!match) {
       continue
     }
@@ -670,13 +679,12 @@ function scoreLegacyOrder(
 }
 
 function chooseLegacyOrderMatch(
-  config: AppConfig,
-  rootPath: string,
+  routing: LegacyRoutingContext,
   orders: MetadataOrder[],
   legacyFolder: TopLevelDirectorySnapshot
 ): LegacyOrderMatch | undefined | 'ambiguous' {
   const matches = orders
-    .map((order) => scoreLegacyOrder(config, rootPath, order, legacyFolder))
+    .map((order) => scoreLegacyOrder(routing, order, legacyFolder))
     .filter((match) => match.matchedFiles > 0)
     .sort((left, right) => right.score - left.score)
 
@@ -725,7 +733,10 @@ async function planLegacyFolderActions(
     return actions
   }
 
+  const publisherFolderCandidates = await collectPublisherFolderCandidates(config.scanLibraries)
+  const publisherMediaScores = buildPublisherMediaScores(orders, publisherFolderCandidates)
   for (const [index, rootPath] of roots.entries()) {
+    const routing = { config, rootPath, publisherFolderCandidates, publisherMediaScores }
     onProgress?.(`Scanning legacy folders ${index + 1}/${roots.length}: ${rootPath}`)
     const topLevelDirectories = await collectTopLevelDirectories(rootPath, onProgress)
     const folders = topLevelDirectories.filter((folder) =>
@@ -733,7 +744,7 @@ async function planLegacyFolderActions(
     )
 
     for (const folder of folders) {
-      const match = chooseLegacyOrderMatch(config, rootPath, orders, folder)
+      const match = chooseLegacyOrderMatch(routing, orders, folder)
       if (!match || match === 'ambiguous') {
         actions.push({
           kind: 'legacy-directory',

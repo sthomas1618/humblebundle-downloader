@@ -314,8 +314,10 @@ bun run hbd cleanup --apply --report-path ".hbd/cleanup-report.json"
 ```
 
 Optional `--dedupe` checks file contents against the retained folder before
-removing individual duplicates. `--legacy-folders` reports conflicting moves
-when multiple sources target the same path. Preview either mode before adding
+removing individual duplicates. `--legacy-folders` uses saved publisher history
+and known publisher folders when choosing a library, just like `organize`.
+This can change the destination when multiple libraries accept the same format.
+It reports conflicting moves when multiple sources target the same path. Preview either mode before adding
 `--apply`. Explicit `--resolve-conflicts prefer-canonical` can discard different
 legacy content in favor of the canonical file.
 
