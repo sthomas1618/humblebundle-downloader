@@ -178,6 +178,11 @@ function cleanCreditTitle(value: string) {
 }
 
 export function usablePdfTitle(value: string, filename: string) {
+  if (
+    /^[a-z]{1,2}\d*$/i.test(value) &&
+    normalizeTitle(value) !== normalizeTitle(path.parse(filename).name)
+  )
+    return false
   if (path.win32.isAbsolute(value) || /^(?:\.{1,2}\/|~\/|[a-z]+:\/\/|file:)/i.test(value))
     return false
   if (/^(?:season|chapter|issue|volume|book)(?:\d+|one|two|three)$/i.test(normalizeTitle(value))) {
@@ -191,7 +196,7 @@ export function usablePdfTitle(value: string, filename: string) {
   return (
     value.length <= 180 &&
     /\p{L}/u.test(value) &&
-    !/[\\_�]|\.(?:pdf|indd|psd)$|\b(?:untitled|template|cover package|inside cover|back cover|cover collection|layout copy|trade dressing|company ad|dustjacket|standard single page)\b|^(?:print|title|document|issue\s*\d+|#\s*\d+|[a-z]{1,2}\d*)$/i.test(
+    !/[\\_�]|\.(?:pdf|indd|psd)$|\b(?:untitled|template|cover package|inside cover|back cover|cover collection|layout copy|trade dressing|company ad|dustjacket|standard single page)\b|^(?:print|title|document|issue\s*\d+|#\s*\d+)$/i.test(
       value
     ) &&
     !/\p{Cc}/u.test(value)

@@ -3,6 +3,15 @@ import { describe, expect, it } from 'bun:test'
 import { parsePdfCredits, seriesFromTitle, usablePdfTitle } from '../src/download/pdf-credits'
 
 describe('PDF publication credits', () => {
+  it('accepts short titles corroborated by the filename while rejecting unrelated labels', () => {
+    for (const title of ['AI', 'Ox', 'Q2']) {
+      expect(usablePdfTitle(title, title + '.pdf')).toBe(true)
+      expect(usablePdfTitle(title, 'Unrelated Book.pdf')).toBe(false)
+    }
+    expect(usablePdfTitle('AI', 'Train.pdf')).toBe(false)
+    expect(usablePdfTitle('AI', 'ai.pdf')).toBe(true)
+  })
+
   it('separates trailing publication dates without stripping numbers from names', () => {
     for (const date of ['2025', 'March 2025', 'MARCH 2025']) {
       expect(
