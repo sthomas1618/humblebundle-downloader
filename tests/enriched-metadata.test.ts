@@ -111,6 +111,20 @@ async function writePdf(pdfPath: string, publisher: string): Promise<void> {
 }
 
 describe('enriched metadata', () => {
+  it('preserves an XMP title with a slash when Poppler cannot read the document', async () => {
+    await withTemporaryDirectory(async (libraryPath) => {
+      await writeFile(
+        path.join(libraryPath, 'sample.pdf'),
+        '%PDF-1.4\n<dc:title>Signal/Noise Handbook</dc:title>\n%%EOF'
+      )
+      const { metadata } = await enrichMetadata({ config: resolveConfig({ libraryPath }) })
+      expect(metadata.files[0].title).toMatchObject({
+        value: 'Signal/Noise Handbook',
+        source: 'pdf-xmp',
+      })
+    })
+  })
+
   it('enriches a synthetic PDF using each available Poppler tool independently', async () => {
     const hasInfo = await commandExists('pdfinfo')
     const hasText = await commandExists('pdftotext')
@@ -124,7 +138,7 @@ describe('enriched metadata', () => {
       expect(file.rawFields['pdf-info:Title']).toBe('Draft Template')
       expect(file.title?.value).toBe(hasText ? 'Copper Kite #7' : undefined)
       expect(file.publisher?.value).toBe(
-        hasText ? 'Lantern Press' : hasInfo ? 'Workshop Press' : undefined
+        hasText ? 'St. Lantern Press' : hasInfo ? 'Workshop Press' : undefined
       )
       expect(file.series?.value).toBe(hasInfo || hasText ? 'Copper Kite' : undefined)
       if (hasInfo) expect(file.rawFields['pdfinfo:Publisher']).toBe('Workshop Press')

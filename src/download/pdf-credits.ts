@@ -31,6 +31,26 @@ export async function readPdfCredits(filePath: string) {
   return { fields: parsePdfCredits(info, text, filename), warnings }
 }
 
+function publisherFromCredit(line: string) {
+  // A period after an initial or abbreviation may be internal to the name.
+  let end = line.length
+  for (const period of line.matchAll(/\./g)) {
+    const prefix = line.slice(0, period.index)
+    if (/\b(?:[a-z]|st|mt|dr|bros)$/i.test(prefix)) {
+      const rest = line.slice(period.index + 1).trimStart()
+      if (!rest || /^(?:copyright|all rights|first printing)\b/i.test(rest)) return
+      continue
+    }
+    end = period.index
+    break
+  }
+  const name = line
+    .slice(0, end)
+    .trim()
+    .replace(/\s+(?:llc|inc|ltd|co)$/i, '')
+  if (name.length >= 2 && name.length <= 100) return name
+}
+
 export function parsePdfCredits(info: string, text: string, filename: string) {
   const fields: Record<string, string> = {}
   for (const [, key, value] of info.matchAll(/^(Title|Publisher|Series):[\t ]*(.+)$/gm)) {
@@ -48,11 +68,10 @@ export function parsePdfCredits(info: string, text: string, filename: string) {
     for (const [, key, value] of body.matchAll(/^(title|series):[\t ]+(.+)$/gim)) {
       fields['pdf-text:' + key.toLowerCase()] ??= value.trim()
     }
-    const credit = body.match(
-      /\b(?:published\s+by|publisher:)\s+([^\n(,.;©]{2,100})(?=[\n(,.;©]|$)/i
-    )
+    const credit = body.match(/\b(?:published\s+by|publisher:)\s+([^\n(,;©]{2,200})/i)
     if (credit) {
-      fields['pdf-text:publisher'] ??= credit[1].trim().replace(/\s+(?:llc|inc|ltd|co)$/i, '')
+      const publisher = publisherFromCredit(credit[1])
+      if (publisher) fields['pdf-text:publisher'] ??= publisher
       const before = body.slice(0, credit.index)
       const title = before
         .trimEnd()
@@ -63,7 +82,8 @@ export function parsePdfCredits(info: string, text: string, filename: string) {
         ?.replace(/[\s&.©®]+$/, '')
       if (
         title &&
-        (!before.endsWith('\n') || matchesFilename(title, filename)) &&
+        !/^(?:first|originally|this edition)$/i.test(title) &&
+        (matchesFilename(title, filename) || /(?:\.|#\s*\d+|[©®])[\t ]*$/.test(before)) &&
         !/copyright|rights reserved|printing|written by|illustrated by|^author:|^series:/i.test(
           title
         )
@@ -128,6 +148,8 @@ function cleanCreditTitle(value: string) {
 }
 
 export function usablePdfTitle(value: string, filename: string) {
+  if (path.win32.isAbsolute(value) || /^(?:\.{1,2}\/|~\/|[a-z]+:\/\/|file:)/i.test(value))
+    return false
   if (/^(?:season|chapter|issue|volume|book)(?:\d+|one|two|three)$/i.test(normalizeTitle(value))) {
     return false
   }
@@ -137,7 +159,7 @@ export function usablePdfTitle(value: string, filename: string) {
   return (
     value.length <= 180 &&
     /\p{L}/u.test(value) &&
-    !/[/\\_�]|\.(?:pdf|indd|psd)$|\b(?:untitled|template|cover package|inside cover|back cover|cover collection|layout copy|trade dressing|company ad|dustjacket|standard single page)\b|^(?:print|title|document|issue\s*\d+|#\s*\d+|[a-z]{1,2}\d*)$/i.test(
+    !/[\\_�]|\.(?:pdf|indd|psd)$|\b(?:untitled|template|cover package|inside cover|back cover|cover collection|layout copy|trade dressing|company ad|dustjacket|standard single page)\b|^(?:print|title|document|issue\s*\d+|#\s*\d+|[a-z]{1,2}\d*)$/i.test(
       value
     ) &&
     !/\p{Cc}/u.test(value)

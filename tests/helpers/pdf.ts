@@ -35,7 +35,7 @@ export function publicationPdf() {
       '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
       '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>',
       stream(
-        'BT /F 12 Tf 40 700 Td (Copper Kite #7. Published by Lantern Press.) Tj 0 -24 Td (Unrelated page content) Tj ET'
+        'BT /F 12 Tf 40 700 Td (Copper Kite #7. Published by St. Lantern Press.) Tj 0 -24 Td (Unrelated page content) Tj ET'
       ),
       '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
       '<< /Title (Draft Template) /Publisher (Workshop Press) /Series (Copper Kite) >>',

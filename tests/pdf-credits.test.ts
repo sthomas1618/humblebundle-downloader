@@ -3,6 +3,44 @@ import { describe, expect, it } from 'bun:test'
 import { parsePdfCredits, seriesFromTitle, usablePdfTitle } from '../src/download/pdf-credits'
 
 describe('PDF publication credits', () => {
+  it('keeps publisher abbreviations and initials without absorbing the following sentence', () => {
+    for (const publisher of ["St. Beacon's Press", 'A. B. Lantern Books', 'R.K. Paperworks']) {
+      const text = 'Published by ' + publisher + '. All rights reserved.'
+      expect(parsePdfCredits('', text, 'sample.pdf')['pdf-text:publisher']).toBe(publisher)
+    }
+    expect(
+      parsePdfCredits('', 'Published by St.', 'sample.pdf')['pdf-text:publisher']
+    ).toBeUndefined()
+  })
+
+  it('retains a slash in a title while excluding paths and URLs', () => {
+    expect(usablePdfTitle('Signal/Noise Handbook', 'sample.pdf')).toBe(true)
+    for (const value of [
+      '/tmp/draft',
+      '../work/draft',
+      'C:/work/draft',
+      'https://example.org/book',
+      'work/draft.pdf',
+    ]) {
+      expect(usablePdfTitle(value, 'sample.pdf')).toBe(false)
+    }
+  })
+
+  it('does not promote publication prose over embedded titles', () => {
+    for (const prefix of [
+      'First',
+      'Originally',
+      'This edition',
+      'First published in 1982 and later',
+    ]) {
+      const text = prefix + ' published by Lantern Press.'
+      expect(parsePdfCredits('Title: First Flight', text, 'First Flight.pdf')).toEqual({
+        'pdfinfo:Title': 'First Flight',
+        'pdf-text:publisher': 'Lantern Press',
+      })
+    }
+  })
+
   it('separates custom fields from labeled page text without retaining page contents', () => {
     expect(
       parsePdfCredits(
