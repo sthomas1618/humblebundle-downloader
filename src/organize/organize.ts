@@ -26,11 +26,18 @@ import {
   selectRoutedDownloadCandidates,
   shouldDownloadExtension,
   type LocalDirectoryIndex,
-  type MediaKind,
-  type MediaScore,
   type RoutedDownloadCandidate,
   type WebDownloadCandidate,
 } from '../download/downloader'
+import {
+  chooseDominantMedia,
+  emptyMediaScore,
+  getLibraryMedia,
+  mediaKinds,
+  mediaScoreFromSignal,
+  type MediaKind,
+  type MediaScore,
+} from '../utils/media'
 import {
   findPdfCbzEntryByCbzPath,
   isPdfCbzTransformForSource,
@@ -185,16 +192,6 @@ function isLibraryFlat(library: ScanLibraryConfig): boolean {
 
 function hasFlatLibraries(config: AppConfig): boolean {
   return config.scanLibraries.some((library) => isLibraryFlat(library))
-}
-
-const mediaKinds: MediaKind[] = ['books', 'comics', 'manga']
-
-function emptyMediaScore(): MediaScore {
-  return {
-    books: 0,
-    comics: 0,
-    manga: 0,
-  }
 }
 
 function normalizeDuplicateFilename(filename: string): string {
@@ -1438,20 +1435,6 @@ function getLibraryKey(library: ScanLibraryConfig): string {
   return library.name ?? library.path
 }
 
-function getLibraryMedia(library: ScanLibraryConfig): MediaKind | undefined {
-  const value = `${library.name ?? ''} ${library.path}`.toLowerCase()
-  if (/\bmanga\b/.test(value) || /(?:^|[/\\])manga(?:[/\\]|$)/.test(value)) {
-    return 'manga'
-  }
-  if (/\bcomics?\b/.test(value) || /(?:^|[/\\])comics?(?:[/\\]|$)/.test(value)) {
-    return 'comics'
-  }
-  if (/\bbooks?\b/.test(value) || /(?:^|[/\\])books?(?:[/\\]|$)/.test(value)) {
-    return 'books'
-  }
-  return undefined
-}
-
 function getSingleSelectedLibraryForAlternate(
   selected: RoutedDownloadCandidate[],
   candidate: WebDownloadCandidate
@@ -1773,15 +1756,6 @@ type CanonicalDuplicateDecision =
       type: 'ambiguous'
     }
 
-function mediaScoreFromSignal(signal: string, media: MediaKind): number {
-  const prefix = `${media}:`
-  if (!signal.startsWith(prefix)) {
-    return 0
-  }
-  const score = Number(signal.slice(prefix.length).split(':').at(-1))
-  return Number.isFinite(score) ? score : 0
-}
-
 function scoreDuplicateCanonicalEvidence(
   routedCandidate: RoutedDownloadCandidate,
   bundleTitle: string
@@ -1808,28 +1782,11 @@ function scoreDuplicateCanonicalEvidence(
   if (inferPublisherFocusedFolder(bundleTitle)) {
     const focusedPublisherScores = classification?.publisher?.scores
     if (focusedPublisherScores) {
-      const rankedPublisherScores = mediaKinds
-        .map((media) => ({ media, score: focusedPublisherScores[media] }))
-        .sort((left, right) => right.score - left.score)
-      if (
-        rankedPublisherScores[0] &&
-        rankedPublisherScores[0].score > 0 &&
-        rankedPublisherScores[0].score > (rankedPublisherScores[1]?.score ?? 0)
-      ) {
-        scores[rankedPublisherScores[0].media] += 8
-      }
+      const dominant = chooseDominantMedia(focusedPublisherScores)
+      if (dominant) scores[dominant] += 8
     }
   }
   return scores
-}
-
-function chooseDominantMedia(scores: MediaScore): MediaKind | undefined {
-  const ranked = mediaKinds
-    .map((media) => ({ media, score: scores[media] }))
-    .sort((left, right) => right.score - left.score)
-  return ranked[0] && ranked[0].score > 0 && ranked[0].score > (ranked[1]?.score ?? 0)
-    ? ranked[0].media
-    : undefined
 }
 
 function buildCanonicalDuplicateDecisions({
