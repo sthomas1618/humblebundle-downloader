@@ -6,9 +6,12 @@ import { Option, type Command } from 'commander'
 
 import type { AppConfig, Pdf2CbzArchiveMode, ScanLibraryConfig } from '../../config'
 import {
+  archivedPdfSource,
   getPdfCbzEntry,
   getPdfCbzEntries,
+  hasRenderGenerationEvidence,
   loadCache,
+  nativeCbzTargets,
   resolveCachePath,
   saveCache,
   setPdfCbzEntry,
@@ -633,25 +636,12 @@ type RepairCandidate = {
 }
 
 function resolveRepairSourcePdf(entry: RepairCandidate['entry']): string | undefined {
-  if (
-    (entry.archiveStatus === 'moved' || entry.archiveStatus === 'duplicate-removed') &&
-    entry.archivePdfPath &&
-    existsSync(entry.archivePdfPath)
-  ) {
-    return entry.archivePdfPath
-  }
+  const archived = archivedPdfSource(entry)
+  if (archived && existsSync(archived)) return archived
   if (entry.pdfOriginalPath && existsSync(entry.pdfOriginalPath)) {
     return entry.pdfOriginalPath
   }
   return undefined
-}
-
-function nativeTargets(cache: Awaited<ReturnType<typeof loadCache>>) {
-  return new Set(
-    getPdfCbzEntries(cache)
-      .filter(([, entry]) => entry.reconciliation?.kind === 'native')
-      .map(([, entry]) => selectionPath(entry.cbzPath))
-  )
 }
 
 function shouldIncludeRepairCandidate(
@@ -662,12 +652,10 @@ function shouldIncludeRepairCandidate(
   const cbzPath = candidate.entry.cbzPath
   const pdfPath = candidate.entry.pdfOriginalPath
   if (selectedFiles) {
+    const archived = archivedPdfSource(candidate.entry)
     return Boolean(
       (pdfPath && selectedFiles.has(selectionPath(pdfPath))) ||
-      ((candidate.entry.archiveStatus === 'moved' ||
-        candidate.entry.archiveStatus === 'duplicate-removed') &&
-        candidate.entry.archivePdfPath &&
-        selectedFiles.has(selectionPath(candidate.entry.archivePdfPath)))
+      (archived && selectedFiles.has(selectionPath(archived)))
     )
   }
   if (!library) {
@@ -722,7 +710,7 @@ async function runPdf2CbzRepairMode(options: {
   const selectedFileSet = options.selectedFiles
     ? new Set(options.selectedFiles.map((file) => selectionPath(file)))
     : undefined
-  const protectedTargets = nativeTargets(options.cache)
+  const protectedTargets = nativeCbzTargets(options.cache)
   const candidates = getPdfCbzEntries(options.cache)
     .filter(([, entry]) => !protectedTargets.has(selectionPath(entry.cbzPath)))
     .map(([cacheKey, entry]) => ({ cacheKey, entry }))
@@ -794,8 +782,7 @@ async function runPdf2CbzRepairMode(options: {
 
     try {
       if (
-        entry.transformStatus !== 'generated' ||
-        entry.conversionMode !== 'rendered' ||
+        !hasRenderGenerationEvidence(entry) ||
         !(await verifiedPair(sourcePdfPath, entry.cbzPath, entry))
       ) {
         counts.unverifiable++
@@ -1167,7 +1154,7 @@ export function registerPdf2CbzCommand(program: Command): void {
       const cacheLibraryPath = config?.libraryPath ?? cacheRoot
       const cachePath = config?.cachePath ?? options.cachePath
       const cache = await loadCache(cacheLibraryPath, cachePath)
-      const protectedTargets = nativeTargets(cache)
+      const protectedTargets = nativeCbzTargets(cache)
       const transformConfig = effectiveTransformConfig(config, options)
       const comicInfoContext: ComicInfoContext = config
         ? {
@@ -1300,8 +1287,7 @@ export function registerPdf2CbzCommand(program: Command): void {
             !entry?.pdfOriginalPath ||
             !isSamePath(entry.pdfOriginalPath, pdfPath) ||
             !isSamePath(entry.cbzPath, cbzPath) ||
-            entry.transformStatus !== 'generated' ||
-            entry.conversionMode !== 'rendered' ||
+            !hasRenderGenerationEvidence(entry) ||
             shouldRegeneratePdfCbz(entry, pdfStats, options.force ?? false, cbzStats) ||
             !(await verifiedPair(pdfPath, cbzPath, entry))
           const cbzExists = existsSync(cbzPath)

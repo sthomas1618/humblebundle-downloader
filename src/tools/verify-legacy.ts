@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs'
 import fs, { lstat, readFile, writeFile, rm, mkdir, link } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { PdfCbzCacheEntry } from '../download/cache'
+import { hasRenderGenerationEvidence, type PdfCbzCacheEntry } from '../download/cache'
 import type { MetadataData } from '../download/metadata'
 import { guardFile, stableRead } from '../utils/safe-files'
 import { getPdfPageCount, inspectCbzImageSet, validatePdfImageSet } from './pdf2cbz-helpers'
@@ -146,10 +146,7 @@ async function verify(candidate: Candidate, index: ReturnType<typeof downloadInd
   if (native) row.classification = 'native'
   else if (modified) row.classification = 'modified'
   else if (row.pdf && row.cbz && row.issues.length === 0) {
-    row.classification =
-      entry.conversionMode === 'rendered' && entry.pdfSha256 && entry.cbzSha256
-        ? 'verified'
-        : 'legacy'
+    row.classification = hasRenderGenerationEvidence(entry) ? 'verified' : 'legacy'
   }
   return row
 }

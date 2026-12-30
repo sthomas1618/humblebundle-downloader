@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { copyFile, link, lstat, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { CacheData, PdfCbzCacheEntry } from '../download/cache'
+import { isReconciledNative, type CacheData, type PdfCbzCacheEntry } from '../download/cache'
 import type { MetadataData } from '../download/metadata'
 import { fileDigest, FileChangedError, guardFile, selectionPath } from '../utils/safe-files'
 import { inspectCbzImageSet, getPdfPageCount } from './pdf2cbz-helpers'
@@ -248,10 +248,7 @@ export async function reconcileLegacy(options: Options) {
       hold(cacheKey, 'stale verification; run --verify-legacy')
       continue
     }
-    if (
-      entry.reconciliation &&
-      (entry.reconciliation.kind === 'native' || row.classification !== 'native')
-    ) {
+    if (entry.reconciliation && (isReconciledNative(entry) || row.classification !== 'native')) {
       if (
         entry.reconciliation.observedCbzSha256 !== cbz?.sha256 ||
         entry.reconciliation.observedPdfSha256 !== source?.sha256

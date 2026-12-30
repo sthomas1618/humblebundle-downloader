@@ -103,14 +103,24 @@ the indexed search. A match alone does not authorize an update: the filename
 must match exactly and the path must be inside the routed library. Transform
 protection and source ownership checks remain separate from path discovery.
 
-## Open questions, not policy
+## Phase 6C.3: Transform identity and ownership
 
-These are code-review findings to reproduce before changing behavior. Record
-current results separately from proposed fixes. Do not turn a suspected defect
-into a permanent contract just because a characterization test captures it.
+The [transform cache](../src/download/cache.ts) exposes evidence, not permission
+to replace a file. The [identity tests](../tests/pdf2cbz-cache.test.ts) and
+[recovery scenarios](../tests/recovery-scope.test.ts) cover these distinctions:
 
-1. **Transform ownership.** [Organization](../src/organize/organize.ts) checks
-   the source relationship in its extension-conflict branch. Download and deep
-   inspection look up a transform by output path. Test unrelated PDFs with the
-   same stem, including a failed record with a subsequently created CBZ. Which
-   decisions require a proven source relationship?
+- Discovery uses the first matching output record. A reconciled native record
+  is not a conversion. Conversion and repair protect a path if **any** record
+  marks it native, regardless of cache order.
+- A path match alone does not establish PDF ownership. Organize checks the
+  source key, original path or archive path in its extension-conflict branch.
+  Repair can use an archived source only after a move or duplicate removal,
+  falling back to the original PDF when available.
+- A successful render with both generation hashes is evidence to check, not
+  proof that current bytes match. Repair verifies both files. Observed hashes
+  from legacy reconciliation or staged recovery cannot replace those hashes.
+  Doctor can use an observed digest to recognize prior output after a failed
+  retry without granting repair permission.
+
+Open question: should conflicting records for one output path change discovery
+precedence? This refactor preserves first-match lookup and native write protection.
