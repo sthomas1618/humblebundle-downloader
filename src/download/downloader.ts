@@ -14,6 +14,15 @@ import path from 'node:path'
 
 import { sessionHeaders, type ApiClient } from '../api/client'
 import type { AppConfig, ScanLibraryConfig } from '../config'
+import {
+  chooseDominantMedia,
+  emptyMediaScore,
+  getLibraryMedia,
+  mediaKinds,
+  mediaScoreFromSignal,
+  type MediaKind,
+  type MediaScore,
+} from '../utils/media'
 import { FileChangedError, fileDigest, guardFile, moveExclusive } from '../utils/safe-files'
 import { buildFilenameAliases, getExtension, ranksAtLeastAsHigh } from '../utils/filename'
 import {
@@ -139,9 +148,7 @@ export type DownloadInspection = {
 
 export type RouteSignal = 'extension' | 'platform' | 'bundleTitle' | 'productTitle' | 'filename'
 
-export type MediaKind = 'books' | 'comics' | 'manga'
-
-export type MediaScore = Record<MediaKind, number>
+export type { MediaKind, MediaScore } from '../utils/media'
 
 export type MediaClassification = {
   selected?: MediaKind
@@ -527,16 +534,6 @@ type CandidateRouteContext = {
   publisherFolderCandidates?: string[]
 }
 
-const mediaKinds: MediaKind[] = ['books', 'comics', 'manga']
-
-function emptyMediaScore(): MediaScore {
-  return {
-    books: 0,
-    comics: 0,
-    manga: 0,
-  }
-}
-
 function addMediaScore(
   scores: MediaScore,
   signals: string[],
@@ -671,15 +668,7 @@ function classifyMedia(
 
   const publisherScores = context.publisherMediaScores?.get(publisherScoreKey)
   if (publisherScores) {
-    const rankedPublisherScores = mediaKinds
-      .map((media) => ({ media, score: publisherScores[media] }))
-      .sort((left, right) => right.score - left.score)
-    const dominantPublisherMedia =
-      rankedPublisherScores[0] &&
-      rankedPublisherScores[0].score > 0 &&
-      rankedPublisherScores[0].score > (rankedPublisherScores[1]?.score ?? 0)
-        ? rankedPublisherScores[0].media
-        : undefined
+    const dominantPublisherMedia = chooseDominantMedia(publisherScores)
     if (dominantPublisherMedia) {
       const publisherFocused = inferPublisherFocusedFolder(context.bundleTitle) !== undefined
       addMediaScore(
@@ -692,13 +681,7 @@ function classifyMedia(
     }
   }
 
-  const ranked = mediaKinds
-    .map((media) => ({ media, score: scores[media] }))
-    .sort((left, right) => right.score - left.score)
-  const selected =
-    ranked[0] && ranked[0].score > 0 && ranked[0].score > (ranked[1]?.score ?? 0)
-      ? ranked[0].media
-      : undefined
+  const selected = chooseDominantMedia(scores)
 
   return {
     selected,
@@ -755,20 +738,6 @@ export function buildPublisherMediaScores(
     scoresByPublisher.set(publisherKey, scores)
   }
   return scoresByPublisher
-}
-
-function getLibraryMedia(library: ScanLibraryConfig): MediaKind | undefined {
-  const value = `${library.name ?? ''} ${library.path}`.toLowerCase()
-  if (/\bmanga\b/.test(value) || /(?:^|[/\\])manga(?:[/\\]|$)/.test(value)) {
-    return 'manga'
-  }
-  if (/\bcomics?\b/.test(value) || /(?:^|[/\\])comics?(?:[/\\]|$)/.test(value)) {
-    return 'comics'
-  }
-  if (/\bbooks?\b/.test(value) || /(?:^|[/\\])books?(?:[/\\]|$)/.test(value)) {
-    return 'books'
-  }
-  return undefined
 }
 
 const routeSignalTiers: Record<RouteSignal, number> = {
@@ -841,15 +810,6 @@ function getRouteMatchTier(signals: RouteSignal[]): number {
 
 function getRouteMatchSpecificity(signals: RouteSignal[]): number {
   return Math.max(...signals.map((signal) => routeSignalSpecificity[signal]))
-}
-
-function mediaScoreFromSignal(signal: string, media: MediaKind): number {
-  const prefix = `${media}:`
-  if (!signal.startsWith(prefix)) {
-    return 0
-  }
-  const score = Number(signal.slice(prefix.length).split(':').at(-1))
-  return Number.isFinite(score) ? score : 0
 }
 
 function hasStrongClassifierRoutingSignal(classification: MediaClassification): boolean {
