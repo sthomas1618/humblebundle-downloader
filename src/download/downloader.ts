@@ -1727,7 +1727,7 @@ export async function downloadLibrary({
             })
             localPath = match.localPath
           }
-          const transformEntry = localPath ? findPdfCbzEntryByCbzPath(cache, localPath) : undefined
+          const transformEntry = findPdfCbzEntryByCbzPath(cache, localPath)
           const exactLocal = exactUpdatePath(localPath, candidate.filename, library)
           if (localPath && (!config.updateOnly || transformEntry || !exactLocal)) {
             locallySatisfied += 1
@@ -2052,7 +2052,7 @@ export async function inspectDownloadState({
           localDirectoryIndex,
           inferredBundleFolder,
         })
-        const transformEntry = localPath ? findPdfCbzEntryByCbzPath(cache, localPath) : undefined
+        const transformEntry = findPdfCbzEntryByCbzPath(cache, localPath)
 
         inspection.candidates.push({
           cacheKey,

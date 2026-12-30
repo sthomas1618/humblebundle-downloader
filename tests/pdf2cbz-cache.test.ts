@@ -1,10 +1,97 @@
 import { describe, expect, it } from 'bun:test'
 
 import {
+  archivedPdfSource,
+  findPdfCbzEntryByCbzPath,
+  hasRenderGenerationEvidence,
+  isPdfCbzTransformForSource,
+  nativeCbzTargets,
   shouldRegeneratePdfCbz,
   shouldSkipFailedPdfCbz,
   type PdfCbzCacheEntry,
 } from '../src/download/cache'
+import { selectionPath } from '../src/utils/safe-files'
+
+describe('PDF to CBZ identity and ownership', () => {
+  const render: PdfCbzCacheEntry = {
+    pdfKey: 'first:issue.pdf',
+    pdfOriginalPath: 'Comics/issue.pdf',
+    pdfMtimeMs: 1,
+    pdfSize: 100,
+    cbzPath: 'Comics/issue.cbz',
+    lastGeneratedMs: 1,
+    transformStatus: 'generated',
+    conversionMode: 'rendered',
+    pdfSha256: 'a'.repeat(64),
+    cbzSha256: 'b'.repeat(64),
+  }
+
+  it('protects native targets from conversion regardless of cache order', () => {
+    const native: PdfCbzCacheEntry = {
+      ...render,
+      reconciliation: { kind: 'native', observedCbzSha256: 'c'.repeat(64) },
+    }
+    for (const entries of [
+      { render, native },
+      { native, render },
+    ]) {
+      const cache = { transforms: { pdf: { cbz: { version: 1, entries } } } }
+      expect(nativeCbzTargets(cache).has(selectionPath(render.cbzPath))).toBe(true)
+    }
+  })
+
+  it('does not identify reconciled native bytes as a conversion', () => {
+    const cache = { transforms: { pdf: { cbz: { version: 1, entries: { render } } } } }
+    expect(findPdfCbzEntryByCbzPath(cache, 'Elsewhere/issue.cbz')).toBeUndefined()
+    expect(findPdfCbzEntryByCbzPath(cache, render.cbzPath)).toBe(render)
+    cache.transforms.pdf.cbz.entries.render = {
+      ...render,
+      reconciliation: { kind: 'native', observedCbzSha256: 'c'.repeat(64) },
+    }
+    expect(findPdfCbzEntryByCbzPath(cache, render.cbzPath)).toBeUndefined()
+  })
+
+  it('requires a successful render with both generation hashes', () => {
+    expect(hasRenderGenerationEvidence(render)).toBe(true)
+    expect(hasRenderGenerationEvidence({ ...render, transformStatus: 'failed' })).toBe(false)
+    expect(hasRenderGenerationEvidence({ ...render, conversionMode: 'extracted' })).toBe(false)
+    expect(hasRenderGenerationEvidence({ ...render, pdfSha256: undefined })).toBe(false)
+    expect(hasRenderGenerationEvidence({ ...render, cbzSha256: undefined })).toBe(false)
+    for (const kind of ['legacy-rendered', 'staged-render'] as const) {
+      expect(
+        hasRenderGenerationEvidence({
+          ...render,
+          pdfSha256: undefined,
+          cbzSha256: undefined,
+          reconciliation: {
+            kind,
+            observedPdfSha256: 'a'.repeat(64),
+            observedCbzSha256: 'b'.repeat(64),
+          },
+        })
+      ).toBe(false)
+    }
+  })
+
+  it('distinguishes a source key or path from an unrelated same-stem PDF', () => {
+    const entry = { ...render, archivePdfPath: 'Archive/issue.pdf' }
+    expect(isPdfCbzTransformForSource(entry, 'first:issue.pdf')).toBe(true)
+    expect(isPdfCbzTransformForSource(entry, 'Comics/issue.pdf')).toBe(true)
+    expect(isPdfCbzTransformForSource(entry, 'Archive/issue.pdf')).toBe(true)
+    expect(isPdfCbzTransformForSource(entry, 'second:issue.pdf')).toBe(false)
+    expect(isPdfCbzTransformForSource(entry, 'Elsewhere/issue.pdf')).toBe(false)
+  })
+
+  it('only uses a completed archive operation as a repair source', () => {
+    const entry = { ...render, archivePdfPath: 'Archive/issue.pdf' }
+    for (const archiveStatus of ['moved', 'duplicate-removed'] as const) {
+      expect(archivedPdfSource({ ...entry, archiveStatus })).toBe(entry.archivePdfPath)
+    }
+    for (const archiveStatus of ['conflict', 'kept', 'not-configured', undefined] as const) {
+      expect(archivedPdfSource({ ...entry, archiveStatus })).toBeUndefined()
+    }
+  })
+})
 
 describe('pdf2cbz cache invalidation', () => {
   const baseEntry: PdfCbzCacheEntry = {

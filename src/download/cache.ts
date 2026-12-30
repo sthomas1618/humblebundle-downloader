@@ -229,14 +229,44 @@ function sameResolvedPath(left: string | undefined, right: string): boolean {
   return left ? selectionPath(left) === selectionPath(right) : false
 }
 
+export function isReconciledNative(entry: PdfCbzCacheEntry): boolean {
+  return entry.reconciliation?.kind === 'native'
+}
+
+// Writers must protect every native target, even if an older record shares its path.
+export function nativeCbzTargets(cache: CacheData): Set<string> {
+  return new Set(
+    getPdfCbzEntries(cache)
+      .filter(([, entry]) => isReconciledNative(entry))
+      .map(([, entry]) => selectionPath(entry.cbzPath))
+  )
+}
+
+// Observed reconciliation hashes are not generation hashes. Callers still verify the bytes.
+export function hasRenderGenerationEvidence(entry: PdfCbzCacheEntry): boolean {
+  return Boolean(
+    entry.transformStatus === 'generated' &&
+    entry.conversionMode === 'rendered' &&
+    entry.pdfSha256 &&
+    entry.cbzSha256
+  )
+}
+
+export function archivedPdfSource(entry: PdfCbzCacheEntry): string | undefined {
+  return entry.archiveStatus === 'moved' || entry.archiveStatus === 'duplicate-removed'
+    ? entry.archivePdfPath
+    : undefined
+}
+
 export function findPdfCbzEntryByCbzPath(
   cache: CacheData,
-  cbzPath: string
+  cbzPath: string | undefined
 ): PdfCbzCacheEntry | undefined {
+  if (!cbzPath) return
   const entry = getPdfCbzEntries(cache).find(([, item]) =>
     sameResolvedPath(item.cbzPath, cbzPath)
   )?.[1]
-  return entry?.reconciliation?.kind === 'native' ? undefined : entry
+  return entry && !isReconciledNative(entry) ? entry : undefined
 }
 
 export function isPdfCbzTransformForSource(
