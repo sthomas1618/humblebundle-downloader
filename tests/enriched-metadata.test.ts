@@ -111,6 +111,24 @@ async function writePdf(pdfPath: string, publisher: string): Promise<void> {
 }
 
 describe('enriched metadata', () => {
+  it('retains XMP evidence in the saved report when credits are ambiguous', async () => {
+    await withTemporaryDirectory(async (libraryPath) => {
+      const xmp =
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Copper Kite Issue 7</dc:title><dc:publisher>Lantern River House</dc:publisher></x:xmpmeta>'
+      const pdf = publicationPdf(
+        'Printed in Canada. Published by arrangement with Field Press.',
+        xmp
+      )
+      await writeFile(path.join(libraryPath, '2025 - Copper Kite Issue 7.pdf'), pdf)
+      await enrichMetadata({ config: resolveConfig({ libraryPath }) })
+      const saved = await loadEnrichedMetadata(libraryPath)
+      expect(saved?.files[0]).toMatchObject({
+        title: { value: 'Copper Kite Issue 7', source: 'pdf-xmp' },
+        publisher: { value: 'Lantern River House', source: 'pdf-xmp' },
+      })
+    })
+  })
+
   it('preserves an XMP title with a slash when Poppler cannot read the document', async () => {
     await withTemporaryDirectory(async (libraryPath) => {
       await writeFile(
@@ -138,7 +156,7 @@ describe('enriched metadata', () => {
       expect(file.rawFields['pdf-info:Title']).toBe('Draft Template')
       expect(file.title?.value).toBe(hasText ? 'Copper Kite #7' : undefined)
       expect(file.publisher?.value).toBe(
-        hasText ? 'St. Lantern Press' : hasInfo ? 'Workshop Press' : undefined
+        hasText ? 'St. Lantern, Kite and Company' : hasInfo ? 'Workshop Press' : undefined
       )
       expect(file.series?.value).toBe(hasInfo || hasText ? 'Copper Kite' : undefined)
       if (hasInfo) expect(file.rawFields['pdfinfo:Publisher']).toBe('Workshop Press')

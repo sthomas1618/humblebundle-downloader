@@ -3,6 +3,53 @@ import { describe, expect, it } from 'bun:test'
 import { parsePdfCredits, seriesFromTitle, usablePdfTitle } from '../src/download/pdf-credits'
 
 describe('PDF publication credits', () => {
+  it('recovers a wrapped publisher or declines an ambiguous first line', () => {
+    const wrapped = 'Published by Lantern\nRiver House. All rights reserved.'
+    expect(parsePdfCredits('', wrapped, 'sample.pdf')['pdf-text:publisher']).toBe(
+      'Lantern River House'
+    )
+    const unclear = 'Published by Lantern\nDesigned by North Studio.'
+    expect(parsePdfCredits('', unclear, 'sample.pdf')['pdf-text:publisher']).toBeUndefined()
+    expect(
+      parsePdfCredits('', 'Published by St. Lantern\nRiver House.', 'sample.pdf')[
+        'pdf-text:publisher'
+      ]
+    ).toBe('St. Lantern River House')
+  })
+
+  it('skips licensing credits and continues to a direct publisher credit', () => {
+    const license = 'Published by arrangement with North Press.'
+    expect(parsePdfCredits('', license, 'sample.pdf')).toEqual({})
+    expect(
+      parsePdfCredits('', license + '\nPublished by Lantern Press.', 'sample.pdf')[
+        'pdf-text:publisher'
+      ]
+    ).toBe('Lantern Press')
+  })
+
+  it('keeps internal publisher commas and strips trailing legal suffixes', () => {
+    const text = 'Published by Kite, Lantern and Company, LLC. Copyright 2025.'
+    expect(parsePdfCredits('', text, 'sample.pdf')['pdf-text:publisher']).toBe(
+      'Kite, Lantern and Company'
+    )
+  })
+
+  it('compares only explicit issue numbers, ignoring years and volumes', () => {
+    const title = 'Copper Kite Issue 7'
+    expect(usablePdfTitle(title, '2025 - Copper Kite Issue 7.pdf')).toBe(true)
+    expect(usablePdfTitle(title, 'Copper Kite Vol 2.pdf')).toBe(true)
+    expect(usablePdfTitle(title, 'Copper Kite #008.pdf')).toBe(false)
+    expect(usablePdfTitle(title, 'Copper_Kite_Issue_08.pdf')).toBe(false)
+  })
+
+  it('requires more than a period before a publisher credit to infer a title', () => {
+    const text = 'Printed in Canada. Published by Lantern Press.'
+    expect(parsePdfCredits('Title: Copper Kite', text, 'sample.pdf')).toEqual({
+      'pdfinfo:Title': 'Copper Kite',
+      'pdf-text:publisher': 'Lantern Press',
+    })
+  })
+
   it('keeps publisher abbreviations and initials without absorbing the following sentence', () => {
     for (const publisher of ["St. Beacon's Press", 'A. B. Lantern Books', 'R.K. Paperworks']) {
       const text = 'Published by ' + publisher + '. All rights reserved.'
@@ -89,16 +136,11 @@ describe('PDF publication credits', () => {
     expect(
       parsePdfCredits('', 'An Artist\nPublished by North Press.', 'book.pdf')['pdf-text:title']
     ).toBeUndefined()
-    for (const title of [
-      'Workshop template',
-      'Document',
-      'Draft.indd',
-      'Paper Beacon Issue 73',
-      'C H A P T E R T W O',
-    ]) {
+    for (const title of ['Workshop template', 'Document', 'Draft.indd', 'C H A P T E R T W O']) {
       expect(usablePdfTitle(title, 'Moon_04_Digital.pdf')).toBe(false)
     }
     expect(usablePdfTitle('A New Moon', 'Moon_04_Digital.pdf')).toBe(true)
+    expect(usablePdfTitle('Paper Beacon Issue 73', 'Moon_Issue_04_Digital.pdf')).toBe(false)
   })
 
   it('infers series only from numbered titles', () => {

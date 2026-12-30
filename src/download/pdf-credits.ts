@@ -31,12 +31,37 @@ export async function readPdfCredits(filePath: string) {
   return { fields: parsePdfCredits(info, text, filename), warnings }
 }
 
-function publisherFromCredit(line: string) {
+const publisherAbbreviation = /\b(?:[a-z]|st|mt|dr|bros)$/i
+
+function publisherFromCredit(credit: string) {
+  if (
+    /^(?:(?:special|exclusive)\s+)?(?:arrangement|agreement|permission|licen[cs]e)\b/i.test(credit)
+  )
+    return
+  const [first, next] = credit.split('\n', 2)
+  let line = first.trim()
+  // Continue only if the next line looks like the end of a publisher name.
+  // Otherwise an unterminated first line is too ambiguous for routing.
+  const terminated =
+    /[(;©]/.test(line) ||
+    [...line.matchAll(/\./g)].some(
+      (period) => !publisherAbbreviation.test(line.slice(0, period.index))
+    )
+  if (next !== undefined && !terminated) {
+    const continuation = next
+      .trim()
+      .match(
+        /^([\p{L}\d &'’,-]{0,60}\b(?:house|press|books|media|publishing|publishers|comics|entertainment|studios|company))(?=[.,;(©]|$)/iu
+      )
+    if (!continuation || /\b(?:by|copyright|printed|rights)\b/i.test(continuation[1])) return
+    line += ' ' + continuation[1]
+  }
+  line = line.split(/[(;©]|,\s*(?:copyright|all rights|printed|united states|\d{4}\b)/i, 1)[0]
   // A period after an initial or abbreviation may be internal to the name.
   let end = line.length
   for (const period of line.matchAll(/\./g)) {
     const prefix = line.slice(0, period.index)
-    if (/\b(?:[a-z]|st|mt|dr|bros)$/i.test(prefix)) {
+    if (publisherAbbreviation.test(prefix)) {
       const rest = line.slice(period.index + 1).trimStart()
       if (!rest || /^(?:copyright|all rights|first printing)\b/i.test(rest)) return
       continue
@@ -47,7 +72,7 @@ function publisherFromCredit(line: string) {
   const name = line
     .slice(0, end)
     .trim()
-    .replace(/\s+(?:llc|inc|ltd|co)$/i, '')
+    .replace(/,?\s+(?:llc|inc|ltd|co)$/i, '')
   if (name.length >= 2 && name.length <= 100) return name
 }
 
@@ -63,15 +88,15 @@ export function parsePdfCredits(info: string, text: string, filename: string) {
     const body = page
       .replaceAll(/publi\s+shed/gi, 'Published')
       .replaceAll(/comi\s+cs/gi, 'Comics')
-      .replaceAll(/\n(?=Entertainment\b|Publishing\b|Press\b|Comics\b)/g, ' ')
       .replaceAll(/:\s*\n(?=chapter\b)/gi, ': ')
     for (const [, key, value] of body.matchAll(/^(title|series):[\t ]+(.+)$/gim)) {
       fields['pdf-text:' + key.toLowerCase()] ??= value.trim()
     }
-    const credit = body.match(/\b(?:published\s+by|publisher:)\s+([^\n(,;©]{2,200})/i)
-    if (credit) {
-      const publisher = publisherFromCredit(credit[1])
-      if (publisher) fields['pdf-text:publisher'] ??= publisher
+    for (const credit of body.matchAll(/\b(?:published\s+by|publisher:)\s+/gi)) {
+      const start = credit.index + credit[0].length
+      const publisher = publisherFromCredit(body.slice(start, start + 256))
+      if (!publisher) continue
+      fields['pdf-text:publisher'] ??= publisher
       const before = body.slice(0, credit.index)
       const title = before
         .trimEnd()
@@ -80,16 +105,18 @@ export function parsePdfCredits(info: string, text: string, filename: string) {
         .split('\n')
         .at(-1)
         ?.replace(/[\s&.©®]+$/, '')
+      const candidate = title && cleanCreditTitle(title)
       if (
-        title &&
-        !/^(?:first|originally|this edition)$/i.test(title) &&
-        (matchesFilename(title, filename) || /(?:\.|#\s*\d+|[©®])[\t ]*$/.test(before)) &&
-        !/copyright|rights reserved|printing|written by|illustrated by|^author:|^series:/i.test(
-          title
+        candidate &&
+        !/^(?:first|originally|this edition)$/i.test(candidate) &&
+        (matchesFilename(candidate, filename) || seriesFromTitle(candidate)) &&
+        !/copyright|rights reserved|print(?:ed|ing)|written by|illustrated by|^author:|^series:/i.test(
+          candidate
         )
       ) {
-        fields['pdf-text:title'] ??= cleanCreditTitle(title)
+        fields['pdf-text:title'] ??= candidate
       }
+      break
     }
     const issue = body.match(
       /^([^\n]{2,100}?(?:#\s*\d+|\b(?:chapter|annual|season)\s+\w+))™?(?:[ ,.]+\w+,?\s+\d{4})?\.?\s*(?:copyright|first printing)/im
@@ -154,7 +181,9 @@ export function usablePdfTitle(value: string, filename: string) {
     return false
   }
   const issue = value.match(/\bissue\s*#?\s*(\d+)\b/i)
-  const fileIssue = path.parse(filename).name.match(/(?:^|[ #_-])0*(\d+)(?:[ _-]|$)/)
+  const fileIssue = path
+    .parse(filename)
+    .name.match(/(?:^|[\s_-])(?:issue[\s_-]*#?|#)\s*(\d+)(?=[\s_-]|$)/i)
   if (issue && fileIssue && Number(issue[1]) !== Number(fileIssue[1])) return false
   return (
     value.length <= 180 &&

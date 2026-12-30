@@ -28,17 +28,23 @@ export function comic(twoPages = false) {
   return buildPdf(objects)
 }
 
-export function publicationPdf() {
+export function publicationPdf(
+  credit = 'Copper Kite #7. Published by St. Lantern, Kite and Company.',
+  xmp = ''
+) {
   return buildPdf(
     [
-      '<< /Type /Catalog /Pages 2 0 R >>',
+      xmp
+        ? '<< /Type /Catalog /Pages 2 0 R /Metadata 7 0 R >>'
+        : '<< /Type /Catalog /Pages 2 0 R >>',
       '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
       '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>',
-      stream(
-        'BT /F 12 Tf 40 700 Td (Copper Kite #7. Published by St. Lantern Press.) Tj 0 -24 Td (Unrelated page content) Tj ET'
-      ),
+      stream(`BT /F 12 Tf 40 700 Td (${credit}) Tj 0 -24 Td (Unrelated page content) Tj ET`),
       '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-      '<< /Title (Draft Template) /Publisher (Workshop Press) /Series (Copper Kite) >>',
+      xmp
+        ? '<< >>'
+        : '<< /Title (Draft Template) /Publisher (Workshop Press) /Series (Copper Kite) >>',
+      ...(xmp ? [stream(xmp, '/Type /Metadata /Subtype /XML')] : []),
     ],
     ' /Info 6 0 R'
   )

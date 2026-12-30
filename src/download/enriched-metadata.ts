@@ -525,7 +525,7 @@ function buildPublisherField(
     const boost = publisherAgreementBoost(candidate.value, matches)
     const boosted = {
       ...candidate,
-      value: cleanPublisherName(candidate.value),
+      value: cleanPublisherName(candidate.value, candidate.source === 'pdf-text'),
       confidence: Math.min(1, candidate.confidence + boost),
       evidence:
         boost > 0 ? [...candidate.evidence, 'matches-bundle-publisher'] : candidate.evidence,
@@ -936,8 +936,9 @@ function cleanPublisherText(value: string): string {
   return canonicalizeKnownPublisher(titleCaseAllCapsPublisher(cleaned))
 }
 
-function cleanPublisherName(value: string): string {
+function cleanPublisherName(value: string, preserveCommas = false): string {
   const allowedChars = new Set([' ', '_', '.', '-', '[', ']', '&'])
+  if (preserveCommas) allowedChars.add(',')
   const normalized = value.replaceAll('+', '_').replaceAll(':', ' -')
   const cleaned = [...normalized]
     .filter((char) => allowedChars.has(char) || /[\da-z]/i.test(char))
