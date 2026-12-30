@@ -13,6 +13,8 @@ import {
   loadEnrichedMetadata,
   resolveEnrichedMetadataPath,
 } from '../src/download/enriched-metadata'
+import { commandExists } from '../src/utils/command'
+import { publicationPdf } from './helpers/pdf'
 
 async function withTemporaryDirectory<T>(callback: (directory: string) => Promise<T>): Promise<T> {
   const temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'hbd-enriched-'))
@@ -109,6 +111,29 @@ async function writePdf(pdfPath: string, publisher: string): Promise<void> {
 }
 
 describe('enriched metadata', () => {
+  it('enriches a synthetic PDF using each available Poppler tool independently', async () => {
+    const hasInfo = await commandExists('pdfinfo')
+    const hasText = await commandExists('pdftotext')
+    await withTemporaryDirectory(async (libraryPath) => {
+      await writeFile(path.join(libraryPath, 'sample.pdf'), publicationPdf())
+      const { metadata, outputPath } = await enrichMetadata({
+        config: resolveConfig({ libraryPath }),
+      })
+      const [file] = metadata.files
+      expect(file.status).toBe('extracted')
+      expect(file.rawFields['pdf-info:Title']).toBe('Draft Template')
+      expect(file.title?.value).toBe(hasText ? 'Copper Kite #7' : undefined)
+      expect(file.publisher?.value).toBe(
+        hasText ? 'Lantern Press' : hasInfo ? 'Workshop Press' : undefined
+      )
+      expect(file.series?.value).toBe(hasInfo || hasText ? 'Copper Kite' : undefined)
+      if (hasInfo) expect(file.rawFields['pdfinfo:Publisher']).toBe('Workshop Press')
+      if (hasText) expect(file.title?.source).toBe('pdf-text')
+      expect(file.warnings ?? []).toHaveLength(Number(!hasInfo) + Number(!hasText))
+      expect(await readFile(outputPath, 'utf8')).not.toContain('Unrelated page content')
+    })
+  })
+
   it('resolves CLI-only enriched metadata path beside the library', () => {
     expect(resolveEnrichedMetadataPath('Library')).toBe(
       path.join('Library', '.enriched-metadata.json')

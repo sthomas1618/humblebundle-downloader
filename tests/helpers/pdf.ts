@@ -25,6 +25,26 @@ export function comic(twoPages = false) {
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
   ]
   if (twoPages) objects.push(page + ' /Contents 8 0 R >>', stream(art))
+  return buildPdf(objects)
+}
+
+export function publicationPdf() {
+  return buildPdf(
+    [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>',
+      stream(
+        'BT /F 12 Tf 40 700 Td (Copper Kite #7. Published by Lantern Press.) Tj 0 -24 Td (Unrelated page content) Tj ET'
+      ),
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+      '<< /Title (Draft Template) /Publisher (Workshop Press) /Series (Copper Kite) >>',
+    ],
+    ' /Info 6 0 R'
+  )
+}
+
+function buildPdf(objects: string[], trailer = '') {
   let pdf = '%PDF-1.4\n'
   let xref = '0000000000 65535 f \n'
   for (const [index, object] of objects.entries()) {
@@ -33,7 +53,7 @@ export function comic(twoPages = false) {
   }
   return (
     pdf +
-    `xref\n0 ${objects.length + 1}\n${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`
+    `xref\n0 ${objects.length + 1}\n${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R${trailer} >>\nstartxref\n${pdf.length}\n%%EOF\n`
   )
 }
 

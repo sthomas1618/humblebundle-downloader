@@ -12,8 +12,9 @@ import {
 } from '../utils/fs'
 import { loadMetadata, type MetadataData } from './metadata'
 import { getArchiveLibraryPath } from './downloader'
+import { readPdfCredits, seriesFromTitle, usablePdfTitle } from './pdf-credits'
 
-export type EnrichedMetadataSource = 'epub-opf' | 'pdf-info' | 'pdf-xmp'
+export type EnrichedMetadataSource = 'epub-opf' | 'pdf-info' | 'pdf-xmp' | 'pdf-text'
 
 export type EnrichedMetadataField = {
   value: string
@@ -47,6 +48,8 @@ export type EnrichedMetadataFile = {
   status: 'extracted' | 'skipped' | 'error'
   matches: EnrichedMetadataMatch[]
   title?: EnrichedMetadataField
+  series?: EnrichedMetadataField
+  warnings?: string[]
   publisher?: EnrichedMetadataField
   rawFields: Record<string, string | string[]>
   rejectedFields: Record<string, EnrichedMetadataField[]>
@@ -187,7 +190,11 @@ export async function enrichMetadata({
       onProgress?.(`Scanning file ${index}/${paths.length}...`)
     }
     files.push(
-      await inspectFile(file, matchesByFilename.get(path.basename(file.path).toLowerCase()) ?? [])
+      await inspectFile(
+        file,
+        matchesByFilename.get(path.basename(file.path).toLowerCase()) ?? [],
+        true
+      )
     )
   }
 
@@ -323,7 +330,8 @@ async function collectSupportedFiles(
 
 async function inspectFile(
   file: EnrichedMetadataScanFile,
-  matches: EnrichedMetadataMatch[]
+  matches: EnrichedMetadataMatch[],
+  usePoppler = false
 ): Promise<EnrichedMetadataFile> {
   const filePath = file.path
   const extension = path.extname(filePath).slice(1).toLowerCase() as 'cbz' | 'epub' | 'pdf'
@@ -346,14 +354,21 @@ async function inspectFile(
 
     const rawFields =
       extension === 'epub' ? await extractEpubFields(filePath) : await extractPdfFields(filePath)
+    const credits = extension === 'pdf' && usePoppler ? await readPdfCredits(filePath) : undefined
+    if (credits) Object.assign(rawFields, credits.fields)
     const publisher = buildPublisherField(rawFields, matches)
-    const title = buildTitleField(rawFields)
+    const title = credits
+      ? selectPdfField(rawFields, filePath, 'title')
+      : buildTitleField(rawFields)
+    const series = credits ? selectPdfField(rawFields, filePath, 'series', title) : undefined
     return {
       ...base,
       status: 'extracted',
       rawFields,
       ...(publisher.accepted ? { publisher: publisher.accepted } : {}),
       ...(title ? { title } : {}),
+      ...(series ? { series } : {}),
+      ...(credits?.warnings.length ? { warnings: credits.warnings } : {}),
       rejectedFields: {
         ...(publisher.rejected.length > 0 ? { publisher: publisher.rejected } : {}),
       },
@@ -476,6 +491,14 @@ function buildPublisherField(
   matches: EnrichedMetadataMatch[]
 ): { accepted?: EnrichedMetadataField; rejected: EnrichedMetadataField[] } {
   const candidates: EnrichedMetadataField[] = [
+    ...['pdf-text:publisher', 'pdfinfo:Publisher', 'pdf-text:imprint'].flatMap((key) =>
+      fieldValues(rawFields[key]).map((value) => ({
+        value: cleanPublisherText(value),
+        source: key.startsWith('pdfinfo') ? ('pdf-info' as const) : ('pdf-text' as const),
+        confidence: key === 'pdf-text:imprint' ? 0.65 : 0.85,
+        evidence: [key],
+      }))
+    ),
     ...fieldValues(rawFields['epub:dc:publisher']).map((value) => ({
       value: cleanPublisherText(value),
       source: 'epub-opf' as const,
@@ -513,6 +536,40 @@ function buildPublisherField(
   }
 
   return { accepted, rejected }
+}
+
+function selectPdfField(
+  rawFields: EnrichedMetadataFile['rawFields'],
+  filePath: string,
+  kind: 'title' | 'series',
+  title?: EnrichedMetadataField
+): EnrichedMetadataField | undefined {
+  const keys =
+    kind === 'title'
+      ? ['pdf-text:title', 'pdfinfo:Title', 'xmp:dc:title', 'pdf-info:Title']
+      : ['pdf-text:series', 'pdfinfo:Series', 'xmp:calibre:series', 'xmp:prism:publicationName']
+  for (const key of keys) {
+    const value = fieldValues(rawFields[key]).find((value) => usablePdfTitle(value, filePath))
+    if (value)
+      return {
+        value,
+        source: key.startsWith('pdf-text')
+          ? 'pdf-text'
+          : key.startsWith('xmp')
+            ? 'pdf-xmp'
+            : 'pdf-info',
+        confidence: 0.75,
+        evidence: [key],
+      }
+  }
+  const series = title && seriesFromTitle(title.value)
+  if (title && series)
+    return {
+      value: series,
+      source: title.source,
+      confidence: 0.65,
+      evidence: [...title.evidence, 'numbered-title'],
+    }
 }
 
 function buildTitleField(
