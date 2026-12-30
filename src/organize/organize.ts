@@ -18,6 +18,7 @@ import { FLAT_CONFLICT_RESOLUTION_DEFAULT, markConfigLibrariesFlat } from '../co
 import {
   buildLocalDirectoryIndex,
   buildFlatCacheKey,
+  buildFlatIndexUpdate,
   buildPublisherMediaScores,
   findLocalCandidate,
   getScanPaths,
@@ -35,9 +36,8 @@ import {
   isPdfCbzTransformForSource,
   loadCache,
   saveCache,
-  upsertFlatIndexEntry,
+  recordCacheAssociations,
   type CacheData,
-  type FlatIndexEntry,
 } from '../download/cache'
 import {
   getEnrichedPublisherForProduct,
@@ -46,7 +46,6 @@ import {
 } from '../download/enriched-metadata'
 import { loadMetadata } from '../download/metadata'
 import {
-  buildProductFolder,
   buildLibraryProductFolder,
   canonicalPublisherFolderName,
   cleanName,
@@ -1670,11 +1669,6 @@ async function applyOrganizeActions(
       action.reason = error instanceof Error ? error.message : String(error)
     }
   }
-}
-
-function getOrderIdFromCacheKey(cacheKey: string): string | undefined {
-  const separatorIndex = cacheKey.indexOf(':')
-  return separatorIndex === -1 ? undefined : cacheKey.slice(0, separatorIndex)
 }
 
 function getFlatPathParts(
@@ -3614,38 +3608,23 @@ async function recordFlatOrganizeCache({
     }
 
     const cacheEntry = cache[action.cacheKey] ?? { urlLastModified: now }
-    cache[action.cacheKey] = cacheEntry
-    cache[flatCacheKey] = cacheEntry
     const flatPathParts = getFlatPathParts(
       library.path,
       action.destinationPath,
       action.bundleTitle,
       action.productTitle
     )
-    const flatIndexEntry: Omit<FlatIndexEntry, 'bundleLocations'> & {
-      bundleLocation: FlatIndexEntry['bundleLocations'][number]
-    } = {
+    const update = buildFlatIndexUpdate({
       flatCacheKey,
+      library,
       canonicalPath: action.destinationPath,
-      libraryName: library.name,
-      libraryPath: library.path,
-      publisher: flatPathParts.publisher,
-      series: flatPathParts.series,
-      productKey: normalizeFlatProductKey(action.productTitle),
+      folderParts: flatPathParts,
+      cacheKey: action.cacheKey,
+      bundleTitle: action.bundleTitle,
       productTitle: action.productTitle,
       filename: action.filename,
-      bundleLocation: {
-        cacheKey: action.cacheKey,
-        orderId: getOrderIdFromCacheKey(action.cacheKey),
-        bundleTitle: action.bundleTitle,
-        productTitle: action.productTitle,
-        bundlePath: path.join(
-          buildProductFolder(library.path, action.bundleTitle, action.productTitle),
-          action.filename
-        ),
-      },
-    }
-    upsertFlatIndexEntry(cache, flatIndexEntry)
+    })
+    recordCacheAssociations(cache, action.cacheKey, cacheEntry, [update])
   }
 
   await saveCache(config.libraryPath, cache, config.cachePath)

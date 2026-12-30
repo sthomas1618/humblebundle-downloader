@@ -35,11 +35,11 @@ import {
   findPdfCbzEntryByCbzPath,
   loadCache,
   saveCache,
-  upsertFlatIndexEntry,
+  recordCacheAssociations,
   type CacheData,
   type CacheEntry,
   type PdfCbzCacheEntry,
-  type FlatIndexEntry,
+  type FlatIndexUpdate,
 } from './cache'
 import {
   loadMetadata,
@@ -70,11 +70,7 @@ export type DownloadItem = {
   expectedMd5?: string
   cacheKey?: string
   additionalCacheKeys?: string[]
-  flatIndexEntries?: Array<
-    Omit<FlatIndexEntry, 'bundleLocations'> & {
-      bundleLocation: FlatIndexEntry['bundleLocations'][number]
-    }
-  >
+  flatIndexEntries?: FlatIndexUpdate[]
   cacheEntry?: CacheEntry
   cacheUpdate?: CacheEntry
 }
@@ -415,7 +411,16 @@ function getFlatPathParts(
   return { publisher, series }
 }
 
-function buildFlatIndexUpdate({
+type ProductAssociation = {
+  library: ScanLibraryConfig
+  bundleTitle: string
+  productTitle: string
+  filename: string
+  cacheKey: string
+  flatCacheKey?: string
+}
+
+export function buildFlatIndexUpdate({
   flatCacheKey,
   library,
   bundleTitle,
@@ -423,18 +428,13 @@ function buildFlatIndexUpdate({
   filename,
   cacheKey,
   canonicalPath,
-}: {
+  folderParts,
+}: ProductAssociation & {
   flatCacheKey: string
-  library: ScanLibraryConfig
-  bundleTitle: string
-  productTitle: string
-  filename: string
-  cacheKey: string
   canonicalPath: string
-}): Omit<FlatIndexEntry, 'bundleLocations'> & {
-  bundleLocation: FlatIndexEntry['bundleLocations'][number]
-} {
-  const flatPathParts = getFlatPathParts(library.path, canonicalPath)
+  folderParts?: { publisher: string; series: string }
+}): FlatIndexUpdate {
+  const flatPathParts = folderParts ?? getFlatPathParts(library.path, canonicalPath)
   return {
     flatCacheKey,
     canonicalPath,
@@ -453,6 +453,16 @@ function buildFlatIndexUpdate({
       bundlePath: path.join(buildProductFolder(library.path, bundleTitle, productTitle), filename),
     },
   }
+}
+
+function flatUpdates(
+  association: ProductAssociation,
+  canonicalPath: string
+): FlatIndexUpdate[] | undefined {
+  const { flatCacheKey } = association
+  return flatCacheKey
+    ? [buildFlatIndexUpdate({ ...association, flatCacheKey, canonicalPath })]
+    : undefined
 }
 
 export function selectPreferredDownloadCandidates<T extends { filename: string }>(
@@ -1673,6 +1683,14 @@ export async function downloadLibrary({
           const { candidate, library } = routedCandidate
           const cacheKey = `${orderId}:${candidate.filename}`
           const flatCacheKey = buildFlatCacheKey(library, product.human_name, candidate.filename)
+          const association = {
+            flatCacheKey,
+            library,
+            bundleTitle,
+            productTitle: product.human_name,
+            filename: candidate.filename,
+            cacheKey,
+          }
           const cacheEntry = cache[cacheKey] ?? (flatCacheKey ? cache[flatCacheKey] : undefined)
           const publisherFolder =
             library.layout === 'flat'
@@ -1689,22 +1707,14 @@ export async function downloadLibrary({
             ? plannedFlatDownloadItems.get(flatCacheKey)
             : undefined
           if (flatCacheKey && plannedFlatDownloadItem) {
-            plannedFlatDownloadItem.additionalCacheKeys = [
-              ...(plannedFlatDownloadItem.additionalCacheKeys ?? []),
-              cacheKey,
-            ]
-            plannedFlatDownloadItem.flatIndexEntries = [
-              ...(plannedFlatDownloadItem.flatIndexEntries ?? []),
+            plannedFlatDownloadItem.flatIndexEntries ??= []
+            plannedFlatDownloadItem.flatIndexEntries.push(
               buildFlatIndexUpdate({
+                ...association,
                 flatCacheKey,
-                library,
-                bundleTitle,
-                productTitle: product.human_name,
-                filename: candidate.filename,
-                cacheKey,
                 canonicalPath: plannedFlatDownloadItem.destination,
-              }),
-            ]
+              })
+            )
             continue
           }
           const canonical = flatCacheKey
@@ -1732,23 +1742,11 @@ export async function downloadLibrary({
           if (localPath && (!config.updateOnly || transformEntry || !exactLocal)) {
             locallySatisfied += 1
             if (!transformEntry) {
-              cache[cacheKey] = cacheEntry ?? {
-                urlLastModified: new Date().toUTCString(),
-              }
-            }
-            if (flatCacheKey && !transformEntry) {
-              cache[flatCacheKey] = cache[cacheKey]
-              upsertFlatIndexEntry(
+              recordCacheAssociations(
                 cache,
-                buildFlatIndexUpdate({
-                  flatCacheKey,
-                  library,
-                  bundleTitle,
-                  productTitle: product.human_name,
-                  filename: candidate.filename,
-                  cacheKey,
-                  canonicalPath: localPath,
-                })
+                cacheKey,
+                cacheEntry ?? { urlLastModified: new Date().toUTCString() },
+                flatUpdates(association, localPath)
               )
             }
             continue
@@ -1763,20 +1761,7 @@ export async function downloadLibrary({
             expectedSize: candidate.fileSize,
             expectedMd5: candidate.md5,
             cacheKey,
-            additionalCacheKeys: flatCacheKey ? [flatCacheKey] : undefined,
-            flatIndexEntries: flatCacheKey
-              ? [
-                  buildFlatIndexUpdate({
-                    flatCacheKey,
-                    library,
-                    bundleTitle,
-                    productTitle: product.human_name,
-                    filename: candidate.filename,
-                    cacheKey,
-                    canonicalPath: exactLocal ?? expectedDestination,
-                  }),
-                ]
-              : undefined,
+            flatIndexEntries: flatUpdates(association, exactLocal ?? expectedDestination),
             cacheEntry,
           }
           items.push(item)
@@ -1880,16 +1865,16 @@ export async function downloadLibrary({
         ? (result.item.cacheEntry ?? {})
         : (result.item.cacheUpdate ?? {})
       const lastModified = result.lastModified ?? new Date().toUTCString()
-      cache[cacheKey] = {
-        ...cacheUpdate,
-        urlLastModified: cacheUpdate.urlLastModified ?? lastModified,
-      }
-      for (const additionalCacheKey of result.item.additionalCacheKeys ?? []) {
-        cache[additionalCacheKey] = cache[cacheKey]
-      }
-      for (const flatIndexEntry of result.item.flatIndexEntries ?? []) {
-        upsertFlatIndexEntry(cache, flatIndexEntry)
-      }
+      recordCacheAssociations(
+        cache,
+        cacheKey,
+        {
+          ...cacheUpdate,
+          urlLastModified: cacheUpdate.urlLastModified ?? lastModified,
+        },
+        result.item.flatIndexEntries,
+        result.item.additionalCacheKeys
+      )
       cacheUpdatesSinceSave += 1
     }
 
@@ -2888,6 +2873,14 @@ export async function auditLibrary({
           const { candidate, library } = routedCandidate
           const cacheKey = `${orderId}:${candidate.filename}`
           const flatCacheKey = buildFlatCacheKey(library, product.human_name, candidate.filename)
+          const association = {
+            flatCacheKey,
+            library,
+            bundleTitle,
+            productTitle: product.human_name,
+            filename: candidate.filename,
+            cacheKey,
+          }
           forget(cacheKey)
           const { localPath } = await findLocalCandidate(productContext, routedCandidate, {
             config,
@@ -2907,24 +2900,12 @@ export async function auditLibrary({
             ? undefined
             : await fetchLastModified(client, candidate.url)
 
-          cache[cacheKey] = {
-            urlLastModified: lastModified ?? now,
-          }
-          if (flatCacheKey) {
-            cache[flatCacheKey] = cache[cacheKey]
-            upsertFlatIndexEntry(
-              cache,
-              buildFlatIndexUpdate({
-                flatCacheKey,
-                library,
-                bundleTitle,
-                productTitle: product.human_name,
-                filename: candidate.filename,
-                cacheKey,
-                canonicalPath: localPath,
-              })
-            )
-          }
+          recordCacheAssociations(
+            cache,
+            cacheKey,
+            { urlLastModified: lastModified ?? now },
+            flatUpdates(association, localPath)
+          )
         }
         for (const { candidate, archiveLibrary, archiveCacheKey } of archiveCandidates) {
           forget(archiveCacheKey)

@@ -60,13 +60,24 @@ describe('cross-command library lifecycles', () => {
       async (library) => {
         const download = await library.download()
         expect(transfers(download.requests)).toHaveLength(1)
+        const local = await library.download()
+        expect(transfers(local.requests)).toEqual([])
         const audit = await library.audit()
+        const organized = await library.organize({ flat: true, apply: true })
         const repeat = await library.audit()
         expect(audit.result.matchedFiles).toBe(2)
         expect(repeat.result).toEqual(audit.result)
         expect(repeat.after.cache).toEqual(audit.after.cache)
         const entries = Object.values(repeat.after.cache.flatIndex?.entries ?? {})
         expect(entries).toHaveLength(1)
+        const flatKey = entries[0].flatCacheKey
+        for (const step of [download, local, audit, organized, repeat]) {
+          const cache = step.after.cache
+          expect(cache[flatKey]).toBeDefined()
+          expect(cache[primaryKey]).toEqual(cache[flatKey])
+          expect(cache['second:story.cbz']).toEqual(cache[flatKey])
+          expect(cache.flatIndex?.entries[flatKey]).toEqual(entries[0])
+        }
         expect(entries[0].bundleLocations.map((link) => link.cacheKey).sort()).toEqual([
           primaryKey,
           'second:story.cbz',
@@ -84,6 +95,33 @@ describe('cross-command library lifecycles', () => {
       }
     )
   })
+
+  it('does not publish shared flat associations when a transfer fails', async () => {
+    const { first } = orders(primary)
+    await withLibraryScenario(
+      {
+        orders: { first, second: { ...first, bundle: 'Other Bundle' } },
+        libraries: { comics: { ...comics, layout: 'flat' } },
+      },
+      async (library) => {
+        const transfer = globalThis.fetch
+        globalThis.fetch = Object.assign(async () => new Response('bad', { status: 404 }), {
+          preconnect: transfer.preconnect,
+        })
+        try {
+          const failed = await library.download()
+          expect(failed.result).toMatchObject({ failed: 1, downloaded: 0 })
+          expect(failed.after.cache).toEqual(failed.before.cache)
+        } finally {
+          globalThis.fetch = transfer
+        }
+        const retry = await library.download()
+        expect(retry.result.downloaded).toBe(1)
+        expect(retry.after.cache[primaryKey]).toBeDefined()
+        expect(retry.after.cache['second:story.cbz']).toEqual(retry.after.cache[primaryKey])
+      }
+    )
+  }, 15_000)
 
   it('finds a download after rerouting it and does not plan another move', async () => {
     await withLibraryScenario(
