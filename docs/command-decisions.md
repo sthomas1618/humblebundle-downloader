@@ -186,18 +186,24 @@ weights; organize adds its own publisher and library weights when deciding
 which duplicate to retain. See the [scoring tests](../tests/media.test.ts)
 and [publisher-focused duplicate scenario](../tests/organize.test.ts).
 
-### Refactor priorities
+### Shared product planning
 
-- **Share product planning.** Download, audit and deep inspection repeat the
-  primary-then-archive selection sequence. Download and inspection also repeat
-  expected destination construction. Share those steps, with tests comparing
-  doctor paths to actual flat primary and archive destinations. Keep audit
-  counters, non-web downloads, network requests and writes in their callers.
-- **Defer path and scan unification.** Cleanup folds case when deduplicating
-  roots; download uses exact strings. Organize infers bundle folders from all
-  saved filenames, while remote commands use eligible web filenames. Do not
-  silently change these scopes or apply one case policy across platforms.
+Download, audit and deep inspection use
+[`planProductDownloads`](../src/download/downloader.ts) for web candidates.
+It selects primary formats first, derives eligible archive alternates from
+that selection and builds purchase and flat-library keys. It does not access
+the filesystem, transfer files or update the cache.
 
-Stop after the routing decision and bounded extractions. The remaining
-operation-specific matching, conflict handling and write permissions do not
-justify a single command pipeline.
+Download and deep inspection use `resolveProductDestination` to resolve
+publisher spelling independently under each root. Audit searches for existing
+files without requiring an expected destination. The [routing matrix](../tests/format-routing-matrix.test.ts)
+checks doctor predictions against actual downloads and subsequent audits for
+both flat and bundle layouts.
+
+### Phase 6 boundaries
+
+Keep audit counters, non-web downloads, network requests, conflict handling
+and writes in their callers. Path and scan unification remains deferred:
+cleanup folds case when deduplicating roots while download uses exact strings.
+Organize infers bundle folders from all saved filenames, while remote commands
+use eligible web filenames. These differences need separate policy decisions.

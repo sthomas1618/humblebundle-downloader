@@ -1185,6 +1185,57 @@ export function selectArchiveDownloadCandidates(
   return []
 }
 
+function planProductDownloads(
+  candidates: WebDownloadCandidate[],
+  config: AppConfig,
+  orderId: string,
+  context: CandidateRouteContext
+) {
+  const selected = selectRoutedDownloadCandidates(candidates, config, context)
+  const archiveCandidates = selectArchiveDownloadCandidates(
+    candidates,
+    selected,
+    config,
+    context,
+    orderId
+  )
+  const primaryCandidates = selected.map((routedCandidate) => {
+    const {
+      library,
+      candidate: { filename },
+    } = routedCandidate
+    const association: ProductAssociation = {
+      library,
+      bundleTitle: context.bundleTitle,
+      productTitle: context.productTitle,
+      filename,
+      cacheKey: `${orderId}:${filename}`,
+      flatCacheKey: buildFlatCacheKey(library, context.productTitle, filename),
+    }
+    return { routedCandidate, association }
+  })
+  return { primaryCandidates, archiveCandidates }
+}
+
+// Primary and archive roots can use different existing spellings for the same publisher.
+async function resolveProductDestination(
+  library: ScanLibraryConfig,
+  filename: string,
+  { bundleTitle, productTitle, publisherFolderCandidates }: CandidateRouteContext
+): Promise<string> {
+  const publisherFolder =
+    library.layout === 'flat'
+      ? await resolvePublisherFolder(
+          library.path,
+          inferPublisherFolder(bundleTitle, publisherFolderCandidates)
+        )
+      : undefined
+  return path.join(
+    buildLibraryProductFolder(library, bundleTitle, productTitle, publisherFolder),
+    filename
+  )
+}
+
 function getFilenameFromUrl(url: string): string {
   const withoutQuery = url.split('?')[0] ?? url
   const parts = withoutQuery.split('/')
@@ -1627,41 +1678,20 @@ export async function downloadLibrary({
           publisherMediaScores,
           publisherFolderCandidates,
         }
-        const selectedCandidates = selectRoutedDownloadCandidates(
+        const { primaryCandidates, archiveCandidates } = planProductDownloads(
           webCandidates,
           config,
+          orderId,
           productContext
         )
-        const archiveCandidates = selectArchiveDownloadCandidates(
-          webCandidates,
-          selectedCandidates,
-          config,
-          productContext,
-          orderId
-        )
-        for (const routedCandidate of selectedCandidates) {
+        for (const { routedCandidate, association } of primaryCandidates) {
           const { candidate, library } = routedCandidate
-          const cacheKey = `${orderId}:${candidate.filename}`
-          const flatCacheKey = buildFlatCacheKey(library, product.human_name, candidate.filename)
-          const association = {
-            flatCacheKey,
-            library,
-            bundleTitle,
-            productTitle: product.human_name,
-            filename: candidate.filename,
-            cacheKey,
-          }
+          const { cacheKey, flatCacheKey } = association
           const cacheEntry = cache[cacheKey] ?? (flatCacheKey ? cache[flatCacheKey] : undefined)
-          const publisherFolder =
-            library.layout === 'flat'
-              ? await resolvePublisherFolder(
-                  library.path,
-                  inferPublisherFolder(bundleTitle, publisherFolderCandidates)
-                )
-              : undefined
-          const expectedDestination = path.join(
-            buildLibraryProductFolder(library, bundleTitle, product.human_name, publisherFolder),
-            candidate.filename
+          const expectedDestination = await resolveProductDestination(
+            library,
+            candidate.filename,
+            productContext
           )
           const plannedFlatDownloadItem = flatCacheKey
             ? plannedFlatDownloadItems.get(flatCacheKey)
@@ -1731,21 +1761,10 @@ export async function downloadLibrary({
         }
         for (const { candidate, archiveLibrary, archiveCacheKey } of archiveCandidates) {
           const cacheEntry = cache[archiveCacheKey]
-          const publisherFolder =
-            archiveLibrary.layout === 'flat'
-              ? await resolvePublisherFolder(
-                  archiveLibrary.path,
-                  inferPublisherFolder(bundleTitle, publisherFolderCandidates)
-                )
-              : undefined
-          const expectedDestination = path.join(
-            buildLibraryProductFolder(
-              archiveLibrary,
-              bundleTitle,
-              product.human_name,
-              publisherFolder
-            ),
-            candidate.filename
+          const expectedDestination = await resolveProductDestination(
+            archiveLibrary,
+            candidate.filename,
+            productContext
           )
           const archivePlanKey =
             archiveLibrary.layout === 'flat'
@@ -1964,32 +1983,19 @@ export async function inspectDownloadState({
         publisherMediaScores,
         publisherFolderCandidates,
       }
-      const selectedCandidates = selectRoutedDownloadCandidates(
+      const { primaryCandidates, archiveCandidates } = planProductDownloads(
         webCandidates,
         config,
+        orderId,
         productContext
       )
-      const archiveCandidates = selectArchiveDownloadCandidates(
-        webCandidates,
-        selectedCandidates,
-        config,
-        productContext,
-        orderId
-      )
-      for (const routedCandidate of selectedCandidates) {
+      for (const { routedCandidate, association } of primaryCandidates) {
         const { candidate, library, routing } = routedCandidate
-        const cacheKey = `${orderId}:${candidate.filename}`
-        const flatCacheKey = buildFlatCacheKey(library, product.human_name, candidate.filename)
-        const publisherFolder =
-          library.layout === 'flat'
-            ? await resolvePublisherFolder(
-                library.path,
-                inferPublisherFolder(bundleTitle, publisherFolderCandidates)
-              )
-            : undefined
-        const expectedDestination = path.join(
-          buildLibraryProductFolder(library, bundleTitle, product.human_name, publisherFolder),
-          candidate.filename
+        const { cacheKey, flatCacheKey } = association
+        const expectedDestination = await resolveProductDestination(
+          library,
+          candidate.filename,
+          productContext
         )
         const { localPath } = await findLocalCandidate(productContext, routedCandidate, {
           config,
@@ -2020,21 +2026,10 @@ export async function inspectDownloadState({
         })
       }
       for (const { candidate, archiveLibrary, archiveCacheKey, routing } of archiveCandidates) {
-        const publisherFolder =
-          archiveLibrary.layout === 'flat'
-            ? await resolvePublisherFolder(
-                archiveLibrary.path,
-                inferPublisherFolder(bundleTitle, publisherFolderCandidates)
-              )
-            : undefined
-        const expectedDestination = path.join(
-          buildLibraryProductFolder(
-            archiveLibrary,
-            bundleTitle,
-            product.human_name,
-            publisherFolder
-          ),
-          candidate.filename
+        const expectedDestination = await resolveProductDestination(
+          archiveLibrary,
+          candidate.filename,
+          productContext
         )
         const localPath = await findArchiveFile(
           productContext,
@@ -2816,31 +2811,16 @@ export async function auditLibrary({
           publisherMediaScores,
           publisherFolderCandidates,
         }
-        const selectedCandidates = selectRoutedDownloadCandidates(
+        const { primaryCandidates, archiveCandidates } = planProductDownloads(
           webCandidates,
           config,
+          orderId,
           productContext
         )
-        const archiveCandidates = selectArchiveDownloadCandidates(
-          webCandidates,
-          selectedCandidates,
-          config,
-          productContext,
-          orderId
-        )
-        summary.selectedCandidates += selectedCandidates.length + archiveCandidates.length
-        for (const routedCandidate of selectedCandidates) {
-          const { candidate, library } = routedCandidate
-          const cacheKey = `${orderId}:${candidate.filename}`
-          const flatCacheKey = buildFlatCacheKey(library, product.human_name, candidate.filename)
-          const association = {
-            flatCacheKey,
-            library,
-            bundleTitle,
-            productTitle: product.human_name,
-            filename: candidate.filename,
-            cacheKey,
-          }
+        summary.selectedCandidates += primaryCandidates.length + archiveCandidates.length
+        for (const { routedCandidate, association } of primaryCandidates) {
+          const { candidate } = routedCandidate
+          const { cacheKey } = association
           forget(cacheKey)
           const { localPath } = await findLocalCandidate(productContext, routedCandidate, {
             config,
