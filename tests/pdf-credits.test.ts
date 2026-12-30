@@ -3,6 +3,26 @@ import { describe, expect, it } from 'bun:test'
 import { parsePdfCredits, seriesFromTitle, usablePdfTitle } from '../src/download/pdf-credits'
 
 describe('PDF publication credits', () => {
+  it('separates trailing publication dates without stripping numbers from names', () => {
+    for (const date of ['2025', 'March 2025', 'MARCH 2025']) {
+      expect(
+        parsePdfCredits('', 'Published by Lantern Press in ' + date + '.', 'sample.pdf')[
+          'pdf-text:publisher'
+        ]
+      ).toBe('Lantern Press')
+    }
+    for (const name of ['Studio 2025', 'March House', 'Books in Bloom']) {
+      expect(
+        parsePdfCredits('', 'Published by ' + name + '.', 'sample.pdf')['pdf-text:publisher']
+      ).toBe(name)
+    }
+    expect(
+      parsePdfCredits('', 'Published by Lantern Press in 2025 or 2026.', 'sample.pdf')[
+        'pdf-text:publisher'
+      ]
+    ).toBeUndefined()
+  })
+
   it('recovers a wrapped publisher or declines an ambiguous first line', () => {
     const wrapped = 'Published by Lantern\nRiver House. All rights reserved.'
     expect(parsePdfCredits('', wrapped, 'sample.pdf')['pdf-text:publisher']).toBe(

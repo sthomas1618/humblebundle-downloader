@@ -111,6 +111,19 @@ async function writePdf(pdfPath: string, publisher: string): Promise<void> {
 }
 
 describe('enriched metadata', () => {
+  it('saves the publisher without a date clause when page credits and XMP agree', async () => {
+    await withTemporaryDirectory(async (libraryPath) => {
+      const xmp = '<dc:title>Copper Kite</dc:title><dc:publisher>Lantern Press</dc:publisher>'
+      await writeFile(
+        path.join(libraryPath, 'sample.pdf'),
+        publicationPdf('Published by Lantern Press in March 2025.', xmp)
+      )
+      await enrichMetadata({ config: resolveConfig({ libraryPath }) })
+      const saved = await loadEnrichedMetadata(libraryPath)
+      expect(saved?.files[0].publisher?.value).toBe('Lantern Press')
+    })
+  })
+
   it('retains XMP evidence in the saved report when credits are ambiguous', async () => {
     await withTemporaryDirectory(async (libraryPath) => {
       const xmp =

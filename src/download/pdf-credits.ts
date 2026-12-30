@@ -69,10 +69,13 @@ function publisherFromCredit(credit: string) {
     end = period.index
     break
   }
-  const name = line
-    .slice(0, end)
-    .trim()
-    .replace(/,?\s+(?:llc|inc|ltd|co)$/i, '')
+  let name = line.slice(0, end).trim()
+  const dateClause =
+    /\s+in\s+(?:(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+)?\d{4}$/i
+  name = name.replace(dateClause, '')
+  // An unclear date clause must not become a high-confidence publisher name.
+  if (/\s+in\s+.*\b\d{4}\b/i.test(name)) return
+  name = name.replace(/,?\s+(?:llc|inc|ltd|co)$/i, '')
   if (name.length >= 2 && name.length <= 100) return name
 }
 
