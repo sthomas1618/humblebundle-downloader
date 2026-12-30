@@ -174,10 +174,11 @@ function ensureFlatIndex(cache: CacheData): FlatIndex {
   return cache.flatIndex
 }
 
-export function upsertFlatIndexEntry(
-  cache: CacheData,
-  entry: Omit<FlatIndexEntry, 'bundleLocations'> & { bundleLocation: FlatBundleLocation }
-): void {
+export type FlatIndexUpdate = Omit<FlatIndexEntry, 'bundleLocations'> & {
+  bundleLocation: FlatBundleLocation
+}
+
+export function upsertFlatIndexEntry(cache: CacheData, entry: FlatIndexUpdate): void {
   const flatIndex = ensureFlatIndex(cache)
   const existing = flatIndex.entries[entry.flatCacheKey]
   const bundleLocations = existing?.bundleLocations ?? []
@@ -201,6 +202,23 @@ export function upsertFlatIndexEntry(
     productTitle: entry.productTitle,
     filename: entry.filename,
     bundleLocations,
+  }
+}
+
+// A single file can satisfy several purchases. Publish their links only after a match or success.
+export function recordCacheAssociations(
+  cache: CacheData,
+  cacheKey: string,
+  entry: CacheEntry,
+  flatIndexEntries: FlatIndexUpdate[] = [],
+  additionalCacheKeys: string[] = []
+): void {
+  cache[cacheKey] = entry
+  for (const key of additionalCacheKeys) cache[key] = entry
+  for (const update of flatIndexEntries) {
+    cache[update.flatCacheKey] = entry
+    cache[update.bundleLocation.cacheKey] = entry
+    upsertFlatIndexEntry(cache, update)
   }
 }
 

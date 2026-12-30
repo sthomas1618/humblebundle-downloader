@@ -122,5 +122,30 @@ to replace a file. The [identity tests](../tests/pdf2cbz-cache.test.ts) and
   Doctor can use an observed digest to recognize prior output after a failed
   retry without granting repair permission.
 
-Open question: should conflicting records for one output path change discovery
-precedence? This refactor preserves first-match lookup and native write protection.
+### Deferred: Conflicting CBZ records
+
+**Priority: medium.** If multiple transform records point at one CBZ, insertion
+order may affect discovery, validation and download decisions. Before choosing
+precedence, count duplicate output paths in real caches using a read-only scan
+and platform path comparison. Distinguish identical records from conflicting
+source keys, statuses or reconciliation evidence.
+
+Test both insertion orders for native, generated, reconciled and failed records.
+Compare download, audit, doctor and organize outcomes. Any proposed rule must
+be deterministic and retain native overwrite protection in conversion and repair.
+
+## Phase 6C.4: Cache associations
+
+[Cache writes](../src/download/cache.ts) associate a matched or successfully
+transferred file with its purchase keys and, for flat libraries, the shared key
+and purchase locations. Retrying a failed transfer must not require clearing
+phantom links. Archive purchases can share a transfer without joining the
+primary flat index.
+
+- Download preserves cached metadata for local matches. Audit refreshes the
+  selected associations and removes only links within its scope. Both count
+  tracked conversions without publishing ordinary download associations.
+- Organize uses the same flat link builder with its own destination folder
+  inference and action eligibility checks.
+- See [library lifecycles](../tests/library-lifecycle.test.ts) and
+  [scoped recovery](../tests/recovery-scope.test.ts).
