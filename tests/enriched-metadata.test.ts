@@ -13,6 +13,8 @@ import {
   loadEnrichedMetadata,
   resolveEnrichedMetadataPath,
 } from '../src/download/enriched-metadata'
+import { commandExists } from '../src/utils/command'
+import { publicationPdf } from './helpers/pdf'
 
 async function withTemporaryDirectory<T>(callback: (directory: string) => Promise<T>): Promise<T> {
   const temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'hbd-enriched-'))
@@ -109,6 +111,83 @@ async function writePdf(pdfPath: string, publisher: string): Promise<void> {
 }
 
 describe('enriched metadata', () => {
+  it('preserves a short XMP title corroborated by the filename when tools fail', async () => {
+    await withTemporaryDirectory(async (libraryPath) => {
+      await writeFile(path.join(libraryPath, 'Ox.pdf'), '%PDF-1.4\n<dc:title>Ox</dc:title>\n%%EOF')
+      await enrichMetadata({ config: resolveConfig({ libraryPath }) })
+      const saved = await loadEnrichedMetadata(libraryPath)
+      expect(saved?.files[0].title).toMatchObject({ value: 'Ox', source: 'pdf-xmp' })
+    })
+  })
+
+  it('saves the publisher without a date clause when page credits and XMP agree', async () => {
+    await withTemporaryDirectory(async (libraryPath) => {
+      const xmp = '<dc:title>Copper Kite</dc:title><dc:publisher>Lantern Press</dc:publisher>'
+      await writeFile(
+        path.join(libraryPath, 'sample.pdf'),
+        publicationPdf('Published by Lantern Press in March 2025.', xmp)
+      )
+      await enrichMetadata({ config: resolveConfig({ libraryPath }) })
+      const saved = await loadEnrichedMetadata(libraryPath)
+      expect(saved?.files[0].publisher?.value).toBe('Lantern Press')
+    })
+  })
+
+  it('retains XMP evidence in the saved report when credits are ambiguous', async () => {
+    await withTemporaryDirectory(async (libraryPath) => {
+      const xmp =
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Copper Kite Issue 7</dc:title><dc:publisher>Lantern River House</dc:publisher></x:xmpmeta>'
+      const pdf = publicationPdf(
+        'Printed in Canada. Published by arrangement with Field Press.',
+        xmp
+      )
+      await writeFile(path.join(libraryPath, '2025 - Copper Kite Issue 7.pdf'), pdf)
+      await enrichMetadata({ config: resolveConfig({ libraryPath }) })
+      const saved = await loadEnrichedMetadata(libraryPath)
+      expect(saved?.files[0]).toMatchObject({
+        title: { value: 'Copper Kite Issue 7', source: 'pdf-xmp' },
+        publisher: { value: 'Lantern River House', source: 'pdf-xmp' },
+      })
+    })
+  })
+
+  it('preserves an XMP title with a slash when Poppler cannot read the document', async () => {
+    await withTemporaryDirectory(async (libraryPath) => {
+      await writeFile(
+        path.join(libraryPath, 'sample.pdf'),
+        '%PDF-1.4\n<dc:title>Signal/Noise Handbook</dc:title>\n%%EOF'
+      )
+      const { metadata } = await enrichMetadata({ config: resolveConfig({ libraryPath }) })
+      expect(metadata.files[0].title).toMatchObject({
+        value: 'Signal/Noise Handbook',
+        source: 'pdf-xmp',
+      })
+    })
+  })
+
+  it('enriches a synthetic PDF using each available Poppler tool independently', async () => {
+    const hasInfo = await commandExists('pdfinfo')
+    const hasText = await commandExists('pdftotext')
+    await withTemporaryDirectory(async (libraryPath) => {
+      await writeFile(path.join(libraryPath, 'sample.pdf'), publicationPdf())
+      const { metadata, outputPath } = await enrichMetadata({
+        config: resolveConfig({ libraryPath }),
+      })
+      const [file] = metadata.files
+      expect(file.status).toBe('extracted')
+      expect(file.rawFields['pdf-info:Title']).toBe('Draft Template')
+      expect(file.title?.value).toBe(hasText ? 'Copper Kite #7' : undefined)
+      expect(file.publisher?.value).toBe(
+        hasText ? 'St. Lantern, Kite and Company' : hasInfo ? 'Workshop Press' : undefined
+      )
+      expect(file.series?.value).toBe(hasInfo || hasText ? 'Copper Kite' : undefined)
+      if (hasInfo) expect(file.rawFields['pdfinfo:Publisher']).toBe('Workshop Press')
+      if (hasText) expect(file.title?.source).toBe('pdf-text')
+      expect(file.warnings ?? []).toHaveLength(Number(!hasInfo) + Number(!hasText))
+      expect(await readFile(outputPath, 'utf8')).not.toContain('Unrelated page content')
+    })
+  })
+
   it('resolves CLI-only enriched metadata path beside the library', () => {
     expect(resolveEnrichedMetadataPath('Library')).toBe(
       path.join('Library', '.enriched-metadata.json')

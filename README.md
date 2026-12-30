@@ -291,9 +291,17 @@ bun run hbd enrich-metadata
 `enrich-metadata` scans all supported `.epub`, `.pdf`, and `.cbz` files under
 configured scan libraries. If `archiveRoot` and per-library `archiveFormats`
 are configured, it also scans those mirrored archive folders so archived
-alternate formats can enrich the same product metadata. V1 extracts EPUB OPF and
-PDF XMP/Info metadata, skips CBZ metadata extraction, and writes a separate
-local sidecar. When multiple files disagree, accepted metadata is ranked by
+alternate formats can enrich the same product metadata. The command reads EPUB
+OPF and PDF XMP/Info metadata, skips CBZ metadata extraction, and writes a
+separate local sidecar. When Poppler is on PATH, it also runs `pdfinfo -custom`
+and reads the first six PDF pages with `pdftotext` to find publisher, title
+and series credits. It can infer a series from a numbered title. Review the
+per-file `source`, `evidence` and `confidence` before relying on these guesses.
+The report retains selected fields, not full page text. Image-only pages need
+OCR, which this command does not run. Missing or failed tools produce per-file
+`warnings` while the other metadata sources remain available.
+
+When multiple files disagree, accepted metadata is ranked by
 source confidence and agreement, with conflicts recorded in the sidecar.
 Configured runs store it at `.hbd/enriched-metadata.json`; CLI-only runs default
 to `<library-path>/.enriched-metadata.json`. To ignore the sidecar during
