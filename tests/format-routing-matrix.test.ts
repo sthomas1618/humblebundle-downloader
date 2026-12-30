@@ -86,6 +86,69 @@ describe('format selection across routed commands', () => {
   }
 })
 
+describe('legacy cleanup routing', () => {
+  for (const [publisher, expected, folderOnly] of [
+    ['Fictional Press', 'comics', false],
+    ['Unrelated Press', 'books', false],
+    ['Fictional Press', 'comics', true],
+  ] as const) {
+    it(`routes an ambiguous EPUB to ${expected} with comics history from ${publisher} (${folderOnly ? 'folder' : 'explicit'})`, async () => {
+      const source = 'Books/REFERENCE/ambiguous.epub'
+      const bundle = folderOnly
+        ? 'Reference Bundle Fictional Press Origins'
+        : 'Reference Bundle by Fictional Press'
+      const destination = `${libraries[expected].path}/${bundle}/Ambiguous/ambiguous.epub`
+      await withLibraryScenario(
+        {
+          libraries: {
+            books: libraries.books,
+            comics: libraries.comics,
+            ...(folderOnly ? { extra: { path: 'Extra', layout: 'flat' as const } } : {}),
+          },
+          routes: ['books', 'comics'].map((library) => ({ library, extensions: ['epub'] })),
+          orders: {
+            history: {
+              bundle: 'Humble Comics Bundle: Long Run by ' + publisher,
+              products: [
+                { title: 'Space Adventure Issue 1', files: [{ name: 'issue1.pdf', body: 'pdf' }] },
+              ],
+            },
+            target: {
+              bundle,
+              products: [{ title: 'Ambiguous', files: [{ name: 'ambiguous.epub', body: 'epub' }] }],
+            },
+          },
+          seedMetadata: true,
+          files: {
+            [source]: 'epub',
+            ...(folderOnly ? { 'Extra/Fictional Press/Series/other.cbz': 'other' } : {}),
+          },
+        },
+        async (library) => {
+          const doctor = await library.doctor({ deep: true }, { purchaseKeys: ['target'] })
+          expect(doctor.result.deepCache?.routing.libraryCounts).toEqual({ [expected]: 1 })
+          const organize = await library.organize({ canonical: true })
+          const preview = await library.cleanup({ legacyFolders: true })
+          for (const plan of [organize, preview]) {
+            expect(plan.result.actions).toContainEqual(
+              expect.objectContaining({
+                status: 'would-move',
+                sourcePath: library.resolve(source),
+                destinationPath: library.resolve(destination),
+              })
+            )
+            expect(plan.after.files[source]).toBe(doctor.before.files[source])
+            expect(plan.after.files[destination]).toBeUndefined()
+          }
+          const applied = await library.cleanup({ legacyFolders: true, apply: true })
+          expect(applied.after.files[destination]).toBe(doctor.before.files[source])
+          expect(applied.after.files[source]).toBeUndefined()
+        }
+      )
+    })
+  }
+})
+
 describe('local format satisfaction', () => {
   for (const alternate of ['epub', 'mobi']) {
     it('checks alias ambiguity after filtering an additional ' + alternate, async () => {

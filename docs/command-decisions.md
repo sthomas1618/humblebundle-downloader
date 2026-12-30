@@ -155,13 +155,12 @@ primary flat index.
 Reviewed at `fa7e0d5`. Sharing a selector does not guarantee that callers
 provide it with the same evidence.
 
-### Confirmed: legacy cleanup can disagree with organize
+### Resolved: publisher evidence in legacy cleanup
 
-[Cleanup](../src/cleanup/cleanup.ts) routes each metadata download using only
-the bundle and product titles in `routedLibraryForDownload`. The downloader,
-deep inspection and [organize](../src/organize/organize.ts) also pass known
-publisher folders and publisher media scores. A weak publisher signal can
-change the winning library when two routes accept the same extension.
+[Cleanup](../src/cleanup/cleanup.ts) now passes known publisher folders and
+publisher media scores to the shared router, as download, deep inspection and
+[organize](../src/organize/organize.ts) do. It still routes one saved download
+at a time and retains its own size, ambiguity and conflict safeguards.
 
 Reproduced with the [offline scenario harness](../tests/helpers/library-scenario.ts):
 
@@ -172,14 +171,11 @@ Reproduced with the [offline scenario harness](../tests/helpers/library-scenario
 3. In `Reference Bundle by Fictional Press`, include `Ambiguous` with
    `ambiguous.epub`. Place its catalog bytes at `Books/REFERENCE/ambiguous.epub`.
 4. Deep doctor for the second purchase routes it to Comics. Canonical organize
-   proposes Comics. Legacy cleanup proposes Books. Both previews use the same
-   bundle, product and filename below their chosen root.
+   and legacy cleanup both propose Comics. Previously, cleanup proposed Books.
 
-**Recommended before closing Phase 6:** add a cross-command regression test
-and align the publisher context used by legacy cleanup. Keep its single-file
-selection, ambiguity checks, size ranking and conflict safeguards. Cover a
-no-evidence control as well. This changes potential move destinations and
-requires approval; the review itself does not change them.
+The [routing matrix](../tests/format-routing-matrix.test.ts) compares preview
+destinations and verifies the applied move. When the comics history belongs
+to an unrelated publisher, the EPUB stays in Books.
 
 ### Refactor priorities
 
